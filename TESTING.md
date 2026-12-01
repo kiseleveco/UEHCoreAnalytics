@@ -1,6 +1,6 @@
 # UEHCoreAnalytics — verification report (synthetic OMOP CDM)
 
-Date: 2026-12-01 15:58:38 CET
+Date: 2026-12-01 16:53:36 CET
 R 4.4.1 | DatabaseConnector 7.1.0 | SqlRender 1.19.4 | CohortGenerator 1.1.0 | CohortDiagnostics 3.4.2 | FeatureExtraction 3.14.0
 
 Verification ran against a **synthetic OMOP CDM built in SQLite** (200 persons, 4 base cohorts,
@@ -8,7 +8,7 @@ Verification ran against a **synthetic OMOP CDM built in SQLite** (200 persons, 
 package installed into a temp library. All exported analytical functions were executed end to
 end and cross-checked against independent manual computations.
 
-## Result: 9/9 checks passed
+## Result: 10/10 checks passed
 
 | check | result | detail |
 |---|---|---|
@@ -21,6 +21,7 @@ end and cross-checked against independent manual computations.
 | runTimeToEvent stratified + rdata output | PASS | sex strata rows=4 values=Female/Male/Female/Male; RData exists=TRUE |
 | runTimeDistributionAnalysis bins + plot | PASS | 40 occupied bins match manual; png=TRUE |
 | runCharacterizationAnalyses (temporal characterization) | PASS | export files: cohort_count.csv, cohort.csv, database.csv, executionTimes.csv, log.txt, metadata.csv, Results_SynthDB.zip, temporal_analysis_ref.csv, temporal_covariate_ref.csv, temporal_covariate_value_dist.csv, temporal_covariate_value.csv, temporal_time_ref.csv |
+| runComparativeEffectiveness (CohortMethod PS + Cox) | PASS | target=62 comparator=58 AUC=0.500 equipoise=1.000 comparable=TRUE; HR rows=1.25 (0.65-2.45) |
 
 ## Coverage
 

@@ -23,6 +23,11 @@ site-specific variables (connection, schemas, output folder) in `codeToRun.R`.
 - **Incidence rate and time-to-event analysis** (Kaplan-Meier 3-year
   cumulative incidence, Poisson incidence rates with 95% CI, episodic vs
   chronic outcomes), driven by a caller-supplied settings data frame.
+- **Comparative effectiveness** (target vs comparator) via `CohortMethod`:
+  LASSO propensity score, comparability decision (sample size / equipoise /
+  AUC), PS matching or IPTW, per-outcome Cox models — driven by the study
+  package's `CohortMethodSettings.csv` (see
+  [the doc](inst/doc/ComparativeEffectiveness.md)).
 - **Shared SqlRender SQL templates** in `inst/sql/<dialect>/` (loaded with
   `SqlRender::loadRenderTranslateSql(packageName = "UEHCoreAnalytics")`).
 - A common **result model**: canonical column names, `databaseId` stamping,
@@ -32,6 +37,8 @@ site-specific variables (connection, schemas, output folder) in `codeToRun.R`.
 
 - [How to write `DerivedCohorts.csv`](inst/doc/DerivedCohorts.md) — declaring
   derived cohorts in a study package's settings CSV (no study-side SQL).
+- [How to write `CohortMethodSettings.csv`](inst/doc/ComparativeEffectiveness.md) —
+  comparative-effectiveness settings for `runComparativeEffectiveness()`.
 
 ## Dependency rule
 

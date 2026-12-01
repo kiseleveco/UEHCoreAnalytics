@@ -18,9 +18,11 @@ License: Apache License (== 2.0) | file LICENSE
 Depends:
     R (>= 4.3.3)
 Imports:
+    Andromeda (>= 1.2.0),
     checkmate (>= 2.3.4),
     CohortDiagnostics (>= 3.4.2),
     CohortGenerator (>= 1.1.0),
+    CohortMethod (>= 6.0.1),
     DatabaseConnector (>= 7.1.0),
     dplyr (>= 1.2.0),
     FeatureExtraction (>= 3.13.0),

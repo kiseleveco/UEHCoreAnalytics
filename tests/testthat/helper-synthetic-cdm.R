@@ -173,6 +173,14 @@ buildSyntheticCdm <- function(seed = 42) {
   writeLines(c("target_id,target_name,outcome_id,outcome_name",
                "1,Target disease,2,Outcome event"),
              file.path(pkgDir, "inst/settings/TimeDistributionSettings.csv"))
+  writeLines(c("parameter,value",
+               "targetId,9001", "comparatorId,9002", "outcomeIds,2",
+               "psMethod,matching", "riskWindowStart,1", "riskWindowEnd,1095",
+               "minCohortSize,10", "minOutcomeEvents,1", "forceIfNotComparable,TRUE",
+               "restrictToCommonPeriod,FALSE", "firstExposureOnly,FALSE", "washoutPeriod,0",
+               "caliper,0.5", "maxRatio,1"),
+             file.path(pkgDir, "inst/settings/CohortMethodSettings.csv"))
+  writeLines("900004", file.path(pkgDir, "inst/settings/conceptsToExclude.csv"))
   for (id in 1:4) writeLines("{}", file.path(pkgDir, sprintf("inst/cohorts/%d.json", id)))
 
   cohortSql <- list(

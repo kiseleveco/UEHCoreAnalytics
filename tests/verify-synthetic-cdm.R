@@ -191,6 +191,14 @@ writeLines(c("cohortId,cohortName,anchorCohortId,start,end,where",
 writeLines(c("target_id,target_name,outcome_id,outcome_name",
              "1,Target disease,2,Outcome event"),
            file.path(pkgDir, "inst/settings/TimeDistributionSettings.csv"))
+writeLines(c("parameter,value",
+             "targetId,9001", "comparatorId,9002", "outcomeIds,2",
+             "psMethod,matching", "riskWindowStart,1", "riskWindowEnd,1095",
+             "minCohortSize,10", "minOutcomeEvents,1", "forceIfNotComparable,TRUE",
+             "restrictToCommonPeriod,FALSE", "firstExposureOnly,FALSE", "washoutPeriod,0",
+             "caliper,0.5", "maxRatio,1"),
+           file.path(pkgDir, "inst/settings/CohortMethodSettings.csv"))
+writeLines("900004", file.path(pkgDir, "inst/settings/conceptsToExclude.csv"))
 
 for (id in 1:4) writeLines("{}", file.path(pkgDir, sprintf("inst/cohorts/%d.json", id)))
 
@@ -423,6 +431,28 @@ charOk <- !inherits(charRes, "error") &&
 record("runCharacterizationAnalyses (temporal characterization)", charOk,
        if (inherits(charRes, "error")) paste("ERROR:", conditionMessage(charRes))
        else paste("export files:", paste(head(charFiles, 12), collapse = ", ")))
+
+# --- 4i. comparative effectiveness (CohortMethod) -----------------------------
+# two exposure arms carved out of cohort 1, split by subject parity
+dbExecute(con, "INSERT INTO cohort SELECT 9001, subject_id, cohort_start_date, cohort_end_date FROM cohort WHERE cohort_definition_id = 1 AND subject_id % 2 = 1")
+dbExecute(con, "INSERT INTO cohort SELECT 9002, subject_id, cohort_start_date, cohort_end_date FROM cohort WHERE cohort_definition_id = 1 AND subject_id % 2 = 0")
+cmRes <- tryCatch(
+  runComparativeEffectiveness(config, studyPackage = "TestStudyPkg"),
+  error = function(e) e)
+cmDir <- file.path(outFolder, "comparativeEffectiveness")
+cmOk <- !inherits(cmRes, "error") &&
+  file.exists(file.path(cmDir, "comparabilityDecision.csv")) &&
+  file.exists(file.path(cmDir, "psModelMetrics.csv")) &&
+  file.exists(file.path(cmDir, "outcomeModelResults.csv"))
+cmDetail <- if (inherits(cmRes, "error")) paste("ERROR:", conditionMessage(cmRes)) else {
+  m <- read.csv(file.path(cmDir, "psModelMetrics.csv"))
+  d <- read.csv(file.path(cmDir, "comparabilityDecision.csv"))
+  r <- if (file.exists(file.path(cmDir, "outcomeModelResults.csv"))) read.csv(file.path(cmDir, "outcomeModelResults.csv")) else NULL
+  paste(sprintf("target=%d comparator=%d AUC=%.3f equipoise=%.3f comparable=%s; HR rows=%s",
+                m$nTarget, m$nComparator, m$psAuc, m$equipoise, d$comparable,
+                if (is.null(r)) "none" else paste(sprintf("%.2f (%.2f-%.2f)", r$hazardRatio, r$ci95Lb, r$ci95Ub), collapse = " ")))
+}
+record("runComparativeEffectiveness (CohortMethod PS + Cox)", cmOk, cmDetail)
 
 dbDisconnect(con)
 
