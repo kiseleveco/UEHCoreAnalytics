@@ -1,0 +1,132 @@
+# Copyright 2026 Observational Health Data Sciences and Informatics
+# All rights belongs to EAU UroEvidenceHub
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+
+# Integration tests against the synthetic CDM (helper-synthetic-cdm.R).
+
+test_that("end-to-end on synthetic CDM: cohorts, derived, IR, TTE+AJ, time distribution", {
+  skip_if_not_installed("RSQLite")
+  synth <- buildSyntheticCdm()
+  config <- synth$config
+
+  # cohort generation
+  counts <- generateStudyCohorts(config, studyPackage = "TestStudyPkg", incremental = FALSE)
+  expect_equal(counts$cohortSubjects[counts$cohortId == 1], 120)
+  expect_equal(counts$cohortSubjects[counts$cohortId == 2], 50)
+
+  # derived cohorts (CSV spec) + append to base
+  derCounts <- createDerivedCohorts(config, studyPackage = "TestStudyPkg",
+                                    derivedCohortTable = "cohort_derived", appendToBase = TRUE)
+  con <- DBI::dbConnect(RSQLite::SQLite(), synth$cdmFile)
+  on.exit(DBI::dbDisconnect(con))
+  manualDerived <- DBI::dbGetQuery(con, "
+    SELECT COUNT(DISTINCT t.subject_id) AS n FROM cohort t JOIN cohort o ON o.subject_id = t.subject_id
+    WHERE t.cohort_definition_id = 1 AND o.cohort_definition_id = 2 AND o.cohort_start_date >= t.cohort_start_date")
+  expect_equal(derCounts$cohortSubjects[derCounts$cohortId == 90001], manualDerived$n)
+
+  # incidence rates vs manual per-subject computation
+  ir <- runIncidenceRates(config, studyPackage = "TestStudyPkg")
+  co <- DBI::dbGetQuery(con, "SELECT * FROM cohort")
+  op <- DBI::dbGetQuery(con, "SELECT * FROM observation_period")
+  manualIR <- function(targetId, outcomeId, chronic) {
+    t <- co[co$cohort_definition_id == targetId, ]
+    o <- co[co$cohort_definition_id == outcomeId, ]
+    rows <- lapply(seq_len(nrow(t)), function(i) {
+      s <- t$subject_id[i]; st <- t$cohort_start_date[i]; en <- t$cohort_end_date[i]
+      opp <- op[op$person_id == s, ]
+      cens <- min(opp$observation_period_end_date, en)
+      ev <- o[o$subject_id == s & o$cohort_start_date >= st & o$cohort_start_date <= cens, ]
+      if (chronic) {
+        if (any(o$subject_id == s & o$cohort_start_date < st)) return(NULL)
+        nEvents <- min(nrow(ev), 1)
+      } else nEvents <- nrow(ev)
+      data.frame(nEvents = nEvents, tar = as.numeric(.fromEp(cens) - .fromEp(st)))
+    })
+    rows <- do.call(rbind, rows)
+    c(nPersons = nrow(rows), nEvents = sum(rows$nEvents), py = sum(rows$tar) / 365.25)
+  }
+  mEpi <- manualIR(1, 2, FALSE); mChr <- manualIR(1, 2, TRUE)
+  rEpi <- ir[ir$outcomeId == 2 & ir$type == "episodic", ]
+  rChr <- ir[ir$outcomeId == 2 & ir$type == "chronic", ]
+  expect_equal(rEpi$nPersons, mEpi[["nPersons"]])
+  expect_equal(rEpi$nEvents, mEpi[["nEvents"]])
+  expect_equal(rChr$nPersons, mChr[["nPersons"]])
+  expect_equal(rChr$nEvents, mChr[["nEvents"]])
+
+  # stratified IR: strata sum to unstratified n
+  irStrat <- runIncidenceRates(config, studyPackage = "TestStudyPkg",
+                               stratifyBy = c("sex", "ageGroup", "charlson", "comorbidity"),
+                               exportSubFolder = "irStrat")
+  for (s in c("sex", "ageGroup", "charlson", "TestComorbidity")) {
+    sub <- irStrat[irStrat$stratum == s & irStrat$type == "episodic" & irStrat$outcomeId == 2, ]
+    expect_gt(nrow(sub), 0)
+    expect_equal(sum(sub$nPersons, na.rm = TRUE), rEpi$nPersons)
+  }
+
+  # TTE: KM 3yr vs manual survfit; AJ monotone in [0,1]
+  tte <- runTimeToEvent(config, studyPackage = "TestStudyPkg", runAalenJohansen = TRUE,
+                        competingRiskCohortId = 3)
+  t1 <- co[co$cohort_definition_id == 1, ]
+  o2 <- co[co$cohort_definition_id == 2, ]
+  tteRows <- do.call(rbind, lapply(seq_len(nrow(t1)), function(i) {
+    s <- t1$subject_id[i]; st <- t1$cohort_start_date[i]; en <- t1$cohort_end_date[i]
+    opp <- op[op$person_id == s, ]
+    cens <- min(opp$observation_period_end_date, en)
+    oc <- o2[o2$subject_id == s & o2$cohort_start_date >= st & o2$cohort_start_date <= cens, ]
+    od <- if (nrow(oc) > 0) min(oc$cohort_start_date) else NA_real_
+    data.frame(time_to_event = as.numeric(if (is.na(od)) .fromEp(cens) - .fromEp(st) else .fromEp(od) - .fromEp(st)),
+               event = if (is.na(od)) 0L else 1L)
+  }))
+  estManual <- survival::survfit(survival::Surv(time_to_event, event) ~ 1, data = tteRows)
+  estManual <- estManual$surv[max(which(estManual$time <= 1095))]
+  estFun <- tte$km3YearEstimates$surv_3yr[tte$km3YearEstimates$outcomeId == 2 & tte$km3YearEstimates$type == "episodic"]
+  expect_equal(estFun, estManual, tolerance = 1e-9)
+  ajCif <- tte$ajCifTable[tte$ajCifTable$outcomeId == 2 & tte$ajCifTable$type == "episodic", ]
+  expect_true(all(diff(ajCif$cif) >= -1e-12))
+  expect_lte(max(ajCif$cif), 1)
+
+  # time distribution bins vs manual
+  configRaw <- createCoreConfig(
+    connectionDetails = createConnectionDetails(dbms = "sqlite", server = synth$cdmFile),
+    cdmDatabaseSchema = "main", cohortDatabaseSchema = "main", cohortTable = "cohort",
+    databaseId = "SynthDB", outputFolder = file.path(synth$outFolder, "raw"), minCellCount = 1)
+  td <- runTimeDistributionAnalysis(configRaw, studyPackage = "TestStudyPkg")
+  t1m <- tapply(co$cohort_start_date[co$cohort_definition_id == 1], co$subject_id[co$cohort_definition_id == 1], min)
+  o2m <- tapply(co$cohort_start_date[co$cohort_definition_id == 2], co$subject_id[co$cohort_definition_id == 2], min)
+  common <- intersect(names(t1m), names(o2m))
+  manualBins <- table(floor((as.numeric(.fromEp(o2m[common]) - .fromEp(t1m[common])) + 5) / 10))
+  funBins <- tapply(td$nPersons[td$targetId == 1], td$binIndex[td$targetId == 1], sum)
+  expect_true(all(names(manualBins) %in% names(funBins)))
+  expect_identical(as.numeric(manualBins), as.numeric(funBins[names(manualBins)]))
+  expect_true(file.exists(file.path(synth$outFolder, "raw", "timeDistribution", "dayDifference_1_2.png")))
+})
+
+test_that("characterization runs in one executeDiagnostics call over base+derived cohorts", {
+  skip_if_not_installed("RSQLite")
+  synth <- buildSyntheticCdm()
+  con <- DBI::dbConnect(RSQLite::SQLite(), synth$cdmFile)
+  on.exit(DBI::dbDisconnect(con))
+  if (!DBI::dbExistsTable(con, "cohort")) {
+    generateStudyCohorts(synth$config, studyPackage = "TestStudyPkg", incremental = FALSE)
+    createDerivedCohorts(synth$config, studyPackage = "TestStudyPkg",
+                         derivedCohortTable = "cohort_derived", appendToBase = TRUE)
+  }
+  expect_no_error(
+    runCharacterizationAnalyses(synth$config, studyPackage = "TestStudyPkg",
+                                cohortIds = c(1L, 90001L),
+                                derivedCohortsFile = "DerivedCohorts.csv",
+                                derivedCohortTable = "cohort_derived",
+                                runBreakdownIndexEvents = FALSE, runInclusionStatistics = FALSE,
+                                runIncludedSourceConcepts = FALSE, runOrphanConcepts = FALSE,
+                                runVisitContext = FALSE, runCohortRelationship = FALSE,
+                                runIncidenceRate = FALSE, runTimeSeries = FALSE)
+  )
+  charDir <- file.path(synth$outFolder, "baselineCharacteristics")
+  expect_true(dir.exists(charDir))
+  expect_gt(length(list.files(charDir, recursive = TRUE)), 0)
+})
