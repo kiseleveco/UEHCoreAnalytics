@@ -232,6 +232,33 @@ loadCharacterizationSettings <- function(studyPackage,
   )
 }
 
+# Placeholder definition set for cohort ids that exist in the cohort table but
+# have no Circe JSON/SQL in the study package (e.g. appended derived cohorts).
+.buildPlaceholderCohortDefinitionSet <- function(ids) {
+  data.frame(
+    cohortId   = as.double(ids),
+    cohortName = as.character(ids),
+    json       = "{}",
+    sql        = "SELECT 1;",
+    stringsAsFactors = FALSE
+  )
+}
+
+# All distinct cohort_definition_id values present in config$cohortTable.
+.listCohortIdsInTable <- function(config) {
+  connection <- DatabaseConnector::connect(config$connectionDetails)
+  on.exit(DatabaseConnector::disconnect(connection))
+  sql <- SqlRender::loadRenderTranslateSql(
+    sqlFilename            = "listCohortIds.sql",
+    packageName            = "UEHCoreAnalytics",
+    dbms                   = attr(connection, "dbms"),
+    cohort_database_schema = config$cohortDatabaseSchema,
+    cohort_table           = config$cohortTable
+  )
+  res <- DatabaseConnector::querySql(connection, sql, snakeCaseToCamelCase = TRUE)
+  as.integer(res$cohortDefinitionId)
+}
+
 # Append the derived cohorts from derivedCohortTable into the base cohort
 # table (config$cohortTable) using the core's appendDerivedToCohortTable.sql
 # template. Idempotent (existing copies are deleted first); cohort_end_date is
@@ -345,7 +372,10 @@ loadCharacterizationSettings <- function(studyPackage,
 #'   the settings CSVs.
 #' @param cohortIds         Integer vector of \code{cohortId}s to characterize;
 #'   ids are matched against both the base and the derived pools.
-#'   \code{NULL} (default) uses ALL cohorts from both files.
+#'   \code{NULL} (default): if \code{derivedCohortsFile} is not provided, ALL
+#'   \code{cohort_definition_id}s present in \code{config$cohortTable} are
+#'   characterized (ids from \code{CohortsToCreate.csv} with real Circe JSON,
+#'   others with placeholders); otherwise all cohorts from both CSVs.
 #' @param excludeCohortIds  Integer vector of \code{cohortId}s to EXCLUDE from
 #'   characterization (e.g. cohorts for which baseline characteristics are not
 #'   needed). Applied after \code{cohortIds}; \code{NULL} (default) excludes
@@ -411,48 +441,69 @@ runCharacterizationAnalyses <- function(config,
   }
 
   # --------------------------------------------------------------------------
-  # Cohort pools from the study package
+  # Cohort pools. Default (cohortIds = NULL and no derivedCohortsFile): ALL
+  # cohort_definition_ids present in config$cohortTable — ids listed in
+  # CohortsToCreate.csv get their real Circe JSON/SQL, any other id in the
+  # table (e.g. appended derived cohorts) enters with placeholders.
   # --------------------------------------------------------------------------
   ctc <- .readCohortsToCreate(studyPackage, cohortsToCreateFile)
-  baseIds <- ctc$cohortId
+  basePool <- ctc$cohortId
 
-  derivedIds <- integer(0)
+  derivedPool <- integer(0)
   derivedCohorts <- NULL
   if (!is.null(derivedCohortsFile)) {
     derivedCohorts <- .readDerivedCohorts(studyPackage, derivedCohortsFile)
-    derivedIds <- derivedCohorts$cohortId
+    derivedPool <- derivedCohorts$cohortId
   }
 
-  sel <- .splitCohortIds(cohortIds, baseIds, derivedIds, excludeCohortIds)
+  if (is.null(cohortIds) && is.null(derivedCohortsFile)) {
+    tableIds <- .listCohortIdsInTable(config)
+    ParallelLogger::logInfo(
+      length(tableIds), " cohort(s) found in table '", config$cohortTable, "'."
+    )
+    sel <- list(base = intersect(tableIds, basePool),
+                derived = setdiff(tableIds, basePool))
+    if (!is.null(excludeCohortIds)) {
+      sel$base    <- setdiff(sel$base, excludeCohortIds)
+      sel$derived <- setdiff(sel$derived, excludeCohortIds)
+    }
+  } else {
+    sel <- .splitCohortIds(cohortIds, basePool, derivedPool, excludeCohortIds)
+  }
   if (length(sel$base) == 0 && length(sel$derived) == 0) {
     stop("No cohorts selected: none of the requested cohortIds were found in ",
          cohortsToCreateFile,
          if (!is.null(derivedCohortsFile)) paste0(" or ", derivedCohortsFile) else "",
-         " of package '", studyPackage, "'.")
+         " of package '", studyPackage, "', and the cohort table is empty.")
   }
 
   # --------------------------------------------------------------------------
   # Single combined cohort definition set: base (real JSON/SQL) + derived
   # (placeholders). One executeDiagnostics() call reads one cohort table, so
-  # derived cohorts must be appended into config$cohortTable first.
+  # derived cohorts from derivedCohortTable must be appended into
+  # config$cohortTable first.
   # --------------------------------------------------------------------------
   hasDerived <- length(sel$derived) > 0
-  if (hasDerived && appendDerivedCohorts) {
+  if (hasDerived && !is.null(derivedCohortsFile) && appendDerivedCohorts) {
     .appendDerivedCohortsToBase(config, derivedCohortTable)
   }
 
   cohortDefinitionSet <- .buildBaseCohortDefinitionSet(ctc, sel$base, studyPackage)
   if (hasDerived) {
-    cohortDefinitionSet <- rbind(
-      cohortDefinitionSet,
+    placeholderSet <- if (!is.null(derivedCohorts)) {
       .buildDerivedCohortDefinitionSet(derivedCohorts, sel$derived)
-    )
+    } else {
+      .buildPlaceholderCohortDefinitionSet(sel$derived)
+    }
+    cohortDefinitionSet <- rbind(cohortDefinitionSet, placeholderSet)
     if (runBreakdownIndexEvents || runInclusionStatistics ||
         runIncludedSourceConcepts || runOrphanConcepts) {
       ParallelLogger::logWarn(
         "Concept-based diagnostics (runBreakdownIndexEvents, runInclusionStatistics, ",
         "runIncludedSourceConcepts, runOrphanConcepts) are forced to FALSE: they require ",
-        "real Circe JSON, but derived cohorts are pre-built in table '", derivedCohortTable, "'."
+        "real Circe JSON, but ", length(sel$derived), " cohort(s) have no Circe JSON",
+        if (!is.null(derivedCohortTable)) paste0(" (pre-built in table '", derivedCohortTable, "')") else "",
+        "."
       )
       runBreakdownIndexEvents   <- FALSE
       runInclusionStatistics    <- FALSE

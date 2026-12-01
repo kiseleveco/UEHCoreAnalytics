@@ -129,4 +129,24 @@ test_that("characterization runs in one executeDiagnostics call over base+derive
   charDir <- file.path(synth$outFolder, "baselineCharacteristics")
   expect_true(dir.exists(charDir))
   expect_gt(length(list.files(charDir, recursive = TRUE)), 0)
+
+  # default mode: cohortIds = NULL and no derived args -> all cohorts in the table
+  out2 <- file.path(synth$outFolder, "charAll")
+  cfg2 <- createCoreConfig(
+    connectionDetails = createConnectionDetails(dbms = "sqlite", server = synth$cdmFile),
+    cdmDatabaseSchema = "main", cohortDatabaseSchema = "main", cohortTable = "cohort",
+    databaseId = "SynthDB", outputFolder = out2, minCellCount = 5)
+  expect_no_error(
+    runCharacterizationAnalyses(cfg2, studyPackage = "TestStudyPkg",
+                                runBreakdownIndexEvents = FALSE, runInclusionStatistics = FALSE,
+                                runIncludedSourceConcepts = FALSE, runOrphanConcepts = FALSE,
+                                runVisitContext = FALSE, runCohortRelationship = FALSE,
+                                runIncidenceRate = FALSE, runTimeSeries = FALSE)
+  )
+  cohortCsv <- file.path(out2, "baselineCharacteristics", "cohort.csv")
+  expect_true(file.exists(cohortCsv))
+  cc <- read.csv(cohortCsv)
+  idCol <- intersect(c("cohortDefinitionId", "cohort_definition_id", "cohort_id"), names(cc))
+  expect_length(idCol, 1)
+  expect_setequal(cc[[idCol[1]]], c(1, 2, 3, 4, 90001)) # all base + appended derived
 })
