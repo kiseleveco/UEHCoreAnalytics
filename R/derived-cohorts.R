@@ -64,11 +64,10 @@
 # Staging column reference, qualified with the staging alias "s".
 .stagingCol <- function(id, what = "start") paste0("s.c", id, "_", what)
 
-# CASE expression: earliest of the given staging start columns, ties broken by
-# list order (earlier id in the list wins).
-.firstOfCaseExpr <- function(ids) {
-  cols <- .stagingCol(ids, "start")
-  n <- length(ids)
+# CASE expression: earliest of the given staging start COLUMNS (already
+# s.-qualified), ties broken by list order (earlier column wins).
+.firstOfCaseExpr <- function(cols) {
+  n <- length(cols)
   whens <- character(0)
   for (k in seq_len(n)) {
     ands <- paste0("(", cols[k], " IS NOT NULL)")
@@ -82,55 +81,56 @@
   paste0("CASE ", paste(whens, collapse = " "), " ELSE NULL END")
 }
 
-# Window predicate on an arbitrary (staging-qualified) start expression,
-# relative to the anchor start column.
-.windowPredicate <- function(expr, win, anchorId, dateAddDay) {
-  anchorStart <- .stagingCol(anchorId, "start")
-  paste0(
-    "(", expr, ") IS NOT NULL AND ",
-    "(", expr, ") >= ", dateAddDay(win[1], anchorStart), " AND ",
-    "(", expr, ") <= ", dateAddDay(win[2], anchorStart)
-  )
-}
-
-# EXISTS predicate: any entry among `ids` within the window of the anchor start,
-# checked against BOTH cohort tables (base + derived, for chained anchors).
-.windowExistsPredicate <- function(ids, win, anchorId, cohortDatabaseSchema,
-                                   cohortTable, derivedCohortTable, dateAddDay) {
-  anchorStart <- .stagingCol(anchorId, "start")
+# ------------------------------------------------------------------------------
+# Windowed staging columns (Redshift-safe replacement for correlated
+# subqueries). Every windowed check - "any entry among `ids` within
+# [anchor_start + lo, anchor_start + hi]" - becomes ONE aggregate column in
+# the staging table (#derived_stage), computed in derivedStage.sql where p is
+# the per-subject pivot alias and r the raw per-entry alias:
+#   MIN(CASE WHEN r.cohort_definition_id IN (<ids>)
+#            AND r.cohort_start_date >= <anchor+lo> AND r.cohort_start_date <= <anchor+hi>
+#            THEN r.cohort_start_date END) AS w<k>
+# The compiled INSERT then references only s.w<k> / s.c<id>_* columns, so no
+# correlated EXISTS / scalar subquery ever reaches the database (Redshift
+# rejects those patterns).
+# `st` is a per-row state environment: st$winCols maps a dedup key -> column
+# name, st$winDefs maps column name -> full "MIN(CASE ...) AS w<k>" definition.
+# ------------------------------------------------------------------------------
+.winCol <- function(st, ids, win, anchorId, ctx) {
+  key <- paste(paste(sort(ids), collapse = ";"), win[1], win[2], sep = "|")
+  if (!is.null(st$winCols[[key]])) {
+    return(st$winCols[[key]])
+  }
+  name <- paste0("w", length(st$winCols) + 1L)
+  anchorStart <- paste0("p.c", anchorId, "_start")
   idList <- paste(ids, collapse = ",")
-  mk <- function(alias, table) paste0(
-    "SELECT 1 FROM ", cohortDatabaseSchema, ".", table, " ", alias,
-    " WHERE ", alias, ".subject_id = s.subject_id",
-    " AND ", alias, ".cohort_definition_id IN (", idList, ")",
-    " AND ", alias, ".cohort_start_date >= ", dateAddDay(win[1], anchorStart),
-    " AND ", alias, ".cohort_start_date <= ", dateAddDay(win[2], anchorStart)
+  st$winCols[[key]] <- name
+  st$winDefs[[name]] <- paste0(
+    "MIN(CASE WHEN r.cohort_definition_id IN (", idList, ") ",
+    "AND r.cohort_start_date >= ", ctx$dateAddDay(win[1], anchorStart), " ",
+    "AND r.cohort_start_date <= ", ctx$dateAddDay(win[2], anchorStart), " ",
+    "THEN r.cohort_start_date END) AS ", name
   )
-  paste0("EXISTS (", mk("c", cohortTable), " UNION ALL ", mk("d", derivedCohortTable), ")")
+  name
 }
 
-# Scalar subquery: earliest entry of cohort `id` within the window of the anchor
-# start (used for START(id, lo, hi)).
-.windowStartSubquery <- function(id, win, anchorId, cohortDatabaseSchema,
-                                 cohortTable, derivedCohortTable, dateAddDay) {
-  anchorStart <- .stagingCol(anchorId, "start")
-  mk <- function(alias, table) paste0(
-    "SELECT ", alias, ".cohort_start_date FROM ", cohortDatabaseSchema, ".", table, " ", alias,
-    " WHERE ", alias, ".subject_id = s.subject_id",
-    " AND ", alias, ".cohort_definition_id = ", id,
-    " AND ", alias, ".cohort_start_date >= ", dateAddDay(win[1], anchorStart),
-    " AND ", alias, ".cohort_start_date <= ", dateAddDay(win[2], anchorStart)
-  )
-  paste0("(SELECT MIN(u.cohort_start_date) FROM (",
-         mk("c", cohortTable), " UNION ALL ", mk("d", derivedCohortTable), ") u)")
+# Fresh per-row compiler state.
+.newCompileState <- function() {
+  st <- new.env(parent = emptyenv())
+  st$winCols <- list()
+  st$winDefs <- list()
+  st$needsObsEnd <- FALSE
+  st
 }
 
 # ------------------------------------------------------------------------------
 # start / end / where compilers
 # ------------------------------------------------------------------------------
 
-# Compile the start column. Returns list(expr, where, refIds).
-.compileStart <- function(startStr, anchorId, validIds, defaultWindowDays, rowN, ctx) {
+# Compile the start column into a scalar expression over staging columns only
+# (no subqueries). Returns list(expr, where, refIds); windowed rules register
+# window columns in `st`.
+.compileStart <- function(startStr, anchorId, validIds, defaultWindowDays, rowN, ctx, st) {
   m <- regmatches(startStr, regexec("^START\\((.*)\\)$", trimws(startStr), ignore.case = TRUE))[[1]]
   if (length(m) == 0) {
     stop("Row ", rowN, ": invalid start rule '", startStr,
@@ -152,50 +152,53 @@
   }
 
   if (isFirstOf) {
-    if (length(ids) < 2) {
-      stop("Row ", rowN, ": START(FIRST OF ...) needs at least two cohort ids.")
-    }
-    expr <- .firstOfCaseExpr(ids)
-  } else {
-    if (length(ids) != 1) {
-      stop("Row ", rowN, ": START(<id>...) takes exactly one cohort id.")
-    }
-    expr <- if (is.null(win)) {
-      .stagingCol(ids, "start")
-    } else {
-      .windowStartSubquery(ids, win, anchorId, ctx$cohortDatabaseSchema,
-                           ctx$cohortTable, ctx$derivedCohortTable, ctx$dateAddDay)
-    }
+    ids <- ids[!duplicated(ids)]  # "FIRST OF 1769;1769" == "FIRST OF 1769"
+    if (length(ids) == 1) isFirstOf <- FALSE
+  }
+  if (!isFirstOf && length(ids) != 1) {
+    stop("Row ", rowN, ": START(<id>...) takes exactly one cohort id.")
   }
 
-  where <- character(0)
-  if (!is.null(win) && isFirstOf) {
-    where <- .windowPredicate(expr, win, anchorId, ctx$dateAddDay)
+  if (isFirstOf) {
+    if (!is.null(win)) {
+      # windowed per-id earliest start, then earliest among them
+      cols <- paste0("s.", vapply(ids, function(id) .winCol(st, id, win, anchorId, ctx), character(1)))
+    } else {
+      cols <- .stagingCol(ids, "start")
+    }
+    expr <- .firstOfCaseExpr(cols)
+    where <- if (!is.null(win)) paste0("(", expr, ") IS NOT NULL") else character(0)
+  } else {
+    if (is.null(win)) {
+      expr <- .stagingCol(ids, "start")
+      where <- character(0)
+    } else {
+      nm <- .winCol(st, ids, win, anchorId, ctx)
+      expr <- paste0("s.", nm)
+      where <- paste0("s.", nm, " IS NOT NULL")
+    }
   }
   list(expr = expr, where = where, refIds = ids)
 }
 
-# Compile the end column: "anchor" -> anchor cohort end; "observationEnd" ->
-# end of the observation period containing the anchor start.
-.compileEnd <- function(endStr, anchorId, cdmDatabaseSchema, rowN) {
+# Compile the end column: "anchor" -> anchor cohort end (staging column);
+# "observationEnd" -> the s.obs_end staging column (registered in `st`; joined
+# to observation_period in derivedStage.sql, again without a subquery).
+.compileEnd <- function(endStr, anchorId, rowN, st) {
   endStr <- trimws(endStr)
   if (identical(tolower(endStr), "anchor")) {
     return(.stagingCol(anchorId, "end"))
   }
   if (identical(tolower(endStr), "observationend")) {
-    return(paste0(
-      "(SELECT MAX(op.observation_period_end_date) FROM ", cdmDatabaseSchema,
-      ".observation_period op WHERE op.person_id = s.subject_id ",
-      "AND op.observation_period_start_date <= ", .stagingCol(anchorId, "start"), " ",
-      "AND op.observation_period_end_date >= ", .stagingCol(anchorId, "start"), ")"
-    ))
+    st$needsObsEnd <- TRUE
+    return("s.obs_end")
   }
   stop("Row ", rowN, ": invalid end rule '", endStr, "'. Expected 'anchor' or 'observationEnd'.")
 }
 
-# Compile the where column into SQL predicates (without the anchor condition,
-# which the caller prepends).
-.compileWhere <- function(whereStr, anchorId, validIds, defaultWindowDays, rowN, ctx) {
+# Compile the where column into SQL predicates over staging columns only
+# (without the anchor condition, which the caller prepends).
+.compileWhere <- function(whereStr, anchorId, validIds, defaultWindowDays, rowN, ctx, st) {
   if (is.na(whereStr) || !nzchar(trimws(whereStr))) {
     return(list(parts = character(0), refIds = integer(0)))
   }
@@ -223,9 +226,8 @@
         stop("Row ", rowN, ": where token '", tok, "' references unknown cohort id(s): ",
              paste(unknown, collapse = ", "))
       }
-      pred <- .windowExistsPredicate(ids, win, anchorId, ctx$cohortDatabaseSchema,
-                                     ctx$cohortTable, ctx$derivedCohortTable, ctx$dateAddDay)
-      parts <- c(parts, if (neg) paste0("NOT ", pred) else pred)
+      nm <- .winCol(st, ids, win, anchorId, ctx)
+      parts <- c(parts, paste0("s.", nm, if (neg) " IS NULL" else " IS NOT NULL"))
       refIds <- c(refIds, ids)
     } else { # FIRST
       mm <- regmatches(inner, regexec("^(.*) OF (.*)$", inner, ignore.case = TRUE))[[1]]
@@ -241,7 +243,7 @@
         stop("Row ", rowN, ": FIRST token references unknown cohort id(s): ",
              paste(unknown, collapse = ", "))
       }
-      caseExpr <- .firstOfCaseExpr(ids)
+      caseExpr <- .firstOfCaseExpr(.stagingCol(ids, "start"))
       pred <- paste0("(", caseExpr, ") IS NOT NULL AND (", caseExpr, ") = ",
                      .stagingCol(targetIds, "start"))
       parts <- c(parts, if (neg) paste0("NOT (", pred, ")") else pred)
@@ -281,8 +283,13 @@
 #'
 #' @return A data frame with one row per derived cohort and columns
 #'   \code{cohortId}, \code{cohortName}, \code{anchorCohortId},
-#'   \code{startExpr}, \code{endExpr}, \code{whereExpr}, \code{refIds}
-#'   (list column of all cohort ids referenced by the row).
+#'   \code{startExpr}, \code{endExpr}, \code{whereExpr},
+#'   \code{needsObsEnd} (logical), \code{refIds} (list column of all cohort
+#'   ids referenced by the row), \code{winCols} (list column of windowed
+#'   staging-column definitions, see below). All expressions reference only
+#'   staging columns of \code{#derived_stage} (\code{s.c<id>_start},
+#'   \code{s.c<id>_end}, \code{s.w<k>}, \code{s.obs_end}), so the generated SQL
+#'   contains NO correlated subqueries (Redshift-safe).
 #' @export
 compileDerivedCohortSpec <- function(spec,
                                      baseCohortIds,
@@ -323,12 +330,13 @@ compileDerivedCohortSpec <- function(spec,
            " is neither a base cohort id nor an earlier derived cohortId.")
     }
 
-    start <- .compileStart(spec$start[i], anchor, validIds, defaultWindowDays, i, ctx)
-    endExpr <- .compileEnd(spec$end[i], anchor, cdmDatabaseSchema, i)
-    where <- .compileWhere(spec$where[i], anchor, validIds, defaultWindowDays, i, ctx)
+    st <- .newCompileState()
+    start <- .compileStart(spec$start[i], anchor, validIds, defaultWindowDays, i, ctx, st)
+    endExpr <- .compileEnd(spec$end[i], anchor, i, st)
+    where <- .compileWhere(spec$where[i], anchor, validIds, defaultWindowDays, i, ctx, st)
 
     whereExpr <- paste(
-      c(paste0(.stagingCol(anchor, "start"), " IS NOT NULL"), start$where, where$parts),
+      unique(c(paste0(.stagingCol(anchor, "start"), " IS NOT NULL"), start$where, where$parts)),
       collapse = " AND "
     )
 
@@ -339,9 +347,11 @@ compileDerivedCohortSpec <- function(spec,
       startExpr      = start$expr,
       endExpr        = endExpr,
       whereExpr      = whereExpr,
+      needsObsEnd    = st$needsObsEnd,
       stringsAsFactors = FALSE
     )
-    rows[[i]]$refIds <- list(unique(c(anchor, start$refIds, where$refIds)))
+    rows[[i]]$refIds  <- list(unique(c(anchor, start$refIds, where$refIds)))
+    rows[[i]]$winCols <- list(unlist(st$winDefs, use.names = FALSE))
     derivedSeen <- c(derivedSeen, cid)
   }
 
@@ -493,16 +503,43 @@ createDerivedCohorts <- function(config,
   derivedIdsSoFar <- integer(0)
   for (i in seq_len(nrow(compiled))) {
     stageIds <- c(baseRefIds, derivedIdsSoFar)
+    anchorId <- compiled$anchorCohortId[i]
 
-    selectList <- paste(
-      vapply(stageIds, function(id) paste0(
-        "MIN(CASE WHEN c.cohort_definition_id = ", id,
-        " THEN c.cohort_start_date END) AS c", id, "_start, ",
-        "MAX(CASE WHEN c.cohort_definition_id = ", id,
-        " THEN c.cohort_end_date END) AS c", id, "_end"
-      ), FUN.VALUE = character(1)),
-      collapse = ",\n  "
+    # Pivot columns (inner level, raw alias r0) and their outer/group-by
+    # references (pivot alias p).
+    pivotCols <- as.vector(rbind(
+      paste0("c", stageIds, "_start"), paste0("c", stageIds, "_end")
+    ))
+    pivotList <- paste0(
+      ",\n    ",
+      paste(vapply(stageIds, function(id) paste0(
+        "MIN(CASE WHEN r0.cohort_definition_id = ", id,
+        " THEN r0.cohort_start_date END) AS c", id, "_start, ",
+        "MAX(CASE WHEN r0.cohort_definition_id = ", id,
+        " THEN r0.cohort_end_date END) AS c", id, "_end"
+      ), FUN.VALUE = character(1)), collapse = ",\n    ")
     )
+    selectList <- paste0(",\n  ", paste(paste0("p.", pivotCols), collapse = ",\n  "))
+    groupList  <- paste(c("p.subject_id", paste0("p.", pivotCols)), collapse = ", ")
+
+    # Windowed aggregate columns for this row (empty when no windowed rule).
+    winCols <- compiled$winCols[[i]]
+    windowList <- if (length(winCols) > 0) {
+      paste0(",\n  ", paste(winCols, collapse = ",\n  "))
+    } else ""
+
+    # observation_period join for end = "observationEnd" (schema baked in R:
+    # SqlRender does not re-render parameter values).
+    needsObsEnd <- isTRUE(compiled$needsObsEnd[i])
+    obsJoin <- if (needsObsEnd) {
+      paste0(
+        "\nLEFT JOIN ", config$cdmDatabaseSchema, ".observation_period op ",
+        "ON op.person_id = p.subject_id ",
+        "AND op.observation_period_start_date <= p.c", anchorId, "_start ",
+        "AND op.observation_period_end_date >= p.c", anchorId, "_start"
+      )
+    } else ""
+    obsEndCol <- if (needsObsEnd) ",\n  MAX(op.observation_period_end_date) AS obs_end" else ""
 
     stageSql <- SqlRender::loadRenderTranslateSql(
       sqlFilename            = "derivedStage.sql",
@@ -511,7 +548,13 @@ createDerivedCohorts <- function(config,
       cohort_database_schema = config$cohortDatabaseSchema,
       cohort_table           = config$cohortTable,
       derived_cohort_table   = derivedCohortTable,
-      select_list            = selectList
+      stage_ids              = paste(stageIds, collapse = ","),
+      pivot_list             = pivotList,
+      select_list            = selectList,
+      window_list            = windowList,
+      obs_join               = obsJoin,
+      obs_end_col            = obsEndCol,
+      group_list             = groupList
     )
     DatabaseConnector::executeSql(connection, stageSql)
 

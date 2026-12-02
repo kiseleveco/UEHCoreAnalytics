@@ -3,16 +3,12 @@
 -- compileDerivedCohortSpec() and reference staging columns c<id>_start /
 -- c<id>_end of #derived_stage.
 --
--- Parameters (SqlRender):
---   @cohort_database_schema  schema containing the cohort tables
---   @cdm_database_schema     schema containing the OMOP CDM (observation_period)
---   @derived_cohort_table    derived cohort table to insert into
---   @cohort_id               cohort_definition_id of the derived cohort
---   @start_expr              SQL expression for cohort_start_date
---   @end_expr                SQL expression for cohort_end_date
---   @where_expr              SQL boolean expression (always starts with the
---                            anchor condition s.c<anchor>_start IS NOT NULL;
---                            compiled expressions reference the staging alias s)
+-- Parameters (SqlRender; do NOT repeat these token names in comments - SqlRender
+-- renders @tokens even inside comments):
+--   cohort_database_schema, cdm_database_schema, derived_cohort_table,
+--   cohort_id, start_expr, end_expr, where_expr. The compiled expressions
+--   reference only staging columns of #derived_stage (alias s): s.c<id>_start,
+--   s.c<id>_end, s.w<k>, s.obs_end - no correlated subqueries.
 
 INSERT INTO @cohort_database_schema.@derived_cohort_table
   (cohort_definition_id, subject_id, cohort_start_date, cohort_end_date)

@@ -81,9 +81,17 @@ Base ids here: 1768 metastatic PCa, 1769 bone site, 1770 ZA, 1771 denosumab,
    compiles it (`compileDerivedCohortSpec()` — exported, pure, unit-testable).
 2. Creates `derivedCohortTable` (via `CohortGenerator`, incremental) and, by default,
    deletes existing rows for the spec's ids first (idempotent re-runs).
-3. For each row in order: rebuilds a staging pivot (`#derived_stage`: one row per
-   subject, `c<id>_start`/`c<id>_end` per referenced cohort id, from the base cohort
-   table UNION the derived rows built so far) and runs the compiled INSERT.
+3. For each row in order: rebuilds the staging tables and runs the compiled INSERT.
+   The staging is two-level and fully aggregate/join based: `#derived_stage_raw`
+   (per-entry rows of the referenced ids, base table UNION derived rows built so
+   far) and `#derived_stage` (one row per subject: `c<id>_start`/`c<id>_end` pivot
+   columns, plus one windowed column `w<k>` per distinct windowed rule —
+   `MIN(CASE WHEN r.cohort_definition_id IN (...) AND r.cohort_start_date` within
+   `[anchor_start+lo, anchor_start+hi]` — and `obs_end` for `end = observationEnd`).
+   The compiled INSERT references only these staging columns, so the generated SQL
+   contains **no correlated subqueries** (Redshift rejects correlated EXISTS /
+   scalar subqueries with "This type of correlated subquery pattern is not
+   supported yet").
 4. With `appendToBase = TRUE`, appends the derived cohorts into `config$cohortTable`
    (idempotent; `cohort_end_date` reset to end of continuous observation) so that
    characterization / IR-TTE can run on base + derived cohorts from **one** table

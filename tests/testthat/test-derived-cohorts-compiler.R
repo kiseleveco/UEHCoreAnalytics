@@ -25,21 +25,48 @@
 test_that("BPA example spec compiles to the expected SQL fragments", {
   c <- compileDerivedCohortSpec(.bpaSpec(), .baseIds)
   expect_equal(nrow(c), 5)
-  # START with window -> scalar subquery against cohort tables, s.-qualified
-  expect_match(c$startExpr[1], "SELECT MIN\\(u.cohort_start_date\\)")
-  expect_match(c$startExpr[1], "cohort_definition_id = 1769")
-  # FIRST OF: tie priority by list order (1770 = ZA first)
+  # START with window -> windowed staging column w1; window def is an aggregate
+  # over the raw alias r, relative to the anchor start column p.c1768_start
+  expect_equal(c$startExpr[1], "s.w1")
+  expect_match(c$winCols[[1]][1], "r.cohort_definition_id IN \\(1769\\)")
+  expect_match(c$winCols[[1]][1], "DATEADD\\(day, -90, p.c1768_start\\)")
+  expect_match(c$winCols[[1]][1], "DATEADD\\(day, 30, p.c1768_start\\)")
+  expect_match(c$whereExpr[1], "^s.c1768_start IS NOT NULL AND s.w1 IS NOT NULL$")
+  # FIRST OF without window: tie priority by list order (1770 first)
   expect_match(c$startExpr[2],
                "s.c1770_start <= s.c1771_start.*THEN s.c1770_start", perl = TRUE)
+  expect_equal(c$whereExpr[2], "s.c90100_start IS NOT NULL")
   # FIRST(1771 OF 1770;1771)
   expect_match(c$whereExpr[3], "= s.c1771_start")
-  # IN with default window -> EXISTS + DATEADD around anchor start; OUT -> NOT EXISTS
-  expect_match(c$whereExpr[4], "EXISTS \\(SELECT 1 FROM sch.cohort c")
-  expect_match(c$whereExpr[4], "DATEADD\\(day, -30, s.c90210_start\\)")
-  expect_match(c$whereExpr[4], "NOT EXISTS")
+  # IN/OUT with default window -> windowed columns, IS NOT NULL / IS NULL
+  expect_match(c$whereExpr[4], "s.w1 IS NOT NULL AND s.w2 IS NULL AND s.w3 IS NULL")
+  expect_match(c$winCols[[4]][1], "IN \\(1772\\)")
+  expect_match(c$winCols[[4]][1], "DATEADD\\(day, -30, p.c90210_start\\)")
+  # START(FIRST OF ...;window) -> per-id windowed cols + CASE, then IS NOT NULL
+  expect_match(c$startExpr[5], "^CASE .*s.w1.*s.w2.*s.w3.*END$")
+  expect_match(c$whereExpr[5], "s.w4 IS NULL")   # OUT(1770;1771)
+  expect_match(c$whereExpr[5], "s.w5 IS NOT NULL") # IN(1772;1773;1774)
   # anchor condition first, s.-qualified; end = anchor
-  expect_match(c$whereExpr[1], "^s.c1768_start IS NOT NULL")
   expect_equal(c$endExpr[1], "s.c1768_end")
+  expect_false(any(c$needsObsEnd))
+})
+
+test_that("compiled expressions contain NO correlated subqueries (Redshift-safe)", {
+  c <- compileDerivedCohortSpec(.bpaSpec(), .baseIds)
+  allExpr <- c(c$startExpr, c$endExpr, c$whereExpr, unlist(c$winCols))
+  expect_false(any(grepl("EXISTS\\s*\\(", allExpr)))
+  expect_false(any(grepl("\\(\\s*SELECT", allExpr)))
+  # every expression references only staging columns of #derived_stage (alias s.)
+  refs <- regmatches(allExpr, gregexpr("s\\.[A-Za-z0-9_]+", allExpr))
+  expect_true(all(vapply(refs, function(x) all(grepl("^s\\.(c\\d+_(start|end)|w\\d+|obs_end|subject_id)$", x)), logical(1))))
+})
+
+test_that("FIRST OF with duplicated ids collapses to a single id", {
+  sp <- .bpaSpec()[1, , drop = FALSE]
+  sp$start <- "START(FIRST OF 1769;1769,-90,30)"
+  c <- compileDerivedCohortSpec(sp, .baseIds)
+  expect_equal(c$startExpr[1], "s.w1")  # single windowed col, no self-comparison CASE
+  expect_match(c$whereExpr[1], "s.w1 IS NOT NULL")
 })
 
 test_that("compiler rejects invalid specs with row-numbered errors", {
@@ -60,13 +87,14 @@ test_that("sqlite dateAddDay uses epoch arithmetic (no function names SqlRender 
                                 cohortDatabaseSchema = "main", cohortTable = "cohort",
                                 derivedCohortTable = "cohort_derived",
                                 dateAddDay = function(n, x) sprintf("(%s + %s)", x, format(as.numeric(n) * 86400, scientific = FALSE)))
-  expect_match(c$startExpr[1], "s.c1768_start \\+ -7776000")
-  expect_match(c$startExpr[1], "s.c1768_start \\+ 2592000")
+  expect_match(c$winCols[[1]][1], "p.c1768_start \\+ -7776000")
+  expect_match(c$winCols[[1]][1], "p.c1768_start \\+ 2592000")
 })
 
-test_that("observationEnd compiles to an observation_period subquery", {
+test_that("observationEnd compiles to the s.obs_end staging column (no subquery)", {
   c <- compileDerivedCohortSpec(transform(.bpaSpec()[1, , drop = FALSE], end = "observationEnd"),
                                 .baseIds, cdmDatabaseSchema = "cdm.dbo")
-  expect_match(c$endExpr[1], "cdm.dbo.observation_period")
-  expect_match(c$endExpr[1], "s.subject_id")
+  expect_equal(c$endExpr[1], "s.obs_end")
+  expect_true(c$needsObsEnd[1])
+  expect_false(any(grepl("SELECT", c$endExpr)))
 })
