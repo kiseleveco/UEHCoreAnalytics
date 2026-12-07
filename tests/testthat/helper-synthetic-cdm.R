@@ -181,6 +181,31 @@ buildSyntheticCdm <- function(seed = 42) {
                "caliper,0.5", "maxRatio,1"),
              file.path(pkgDir, "inst/settings/CohortMethodSettings.csv"))
   writeLines("900004", file.path(pkgDir, "inst/settings/conceptsToExclude.csv"))
+  writeLines(c("cohortId,cohortName", "500,Fake phenotype"),
+             file.path(pkgDir, "inst/settings/PhenotypeCohorts.csv"))
+
+  # --- fake phenotype package exporting getPlCohortDefinitionSet -------------
+  plDir <- file.path(workDir, "FakePhenoPkg")
+  dir.create(file.path(plDir, "R"), recursive = TRUE)
+  writeLines(c("Package: FakePhenoPkg", "Type: Package", "Title: Fake Phenotypes", "Version: 0.1.0",
+               "Authors@R: person('Test', 'Author', email='t@t.t', role=c('aut','cre'))",
+               "Description: Fake phenotype library for tests.", "Encoding: UTF-8", "License: MIT"),
+             file.path(plDir, "DESCRIPTION"))
+  writeLines("export(getPlCohortDefinitionSet)", file.path(plDir, "NAMESPACE"))
+  writeLines(paste0(
+    "getPlCohortDefinitionSet <- function(cohortIds) {\n",
+    "  sql <- paste(\n",
+    "    'DELETE FROM @target_database_schema.@target_cohort_table WHERE cohort_definition_id = @target_cohort_id;',\n",
+    "    'INSERT INTO @target_database_schema.@target_cohort_table (cohort_definition_id, subject_id, cohort_start_date, cohort_end_date)',\n",
+    "    'SELECT @target_cohort_id, co.person_id, MIN(co.condition_start_date), MIN(co.condition_start_date)',\n",
+    "    'FROM @cdm_database_schema.condition_occurrence co',\n",
+    "    'WHERE co.condition_concept_id = 900004 GROUP BY co.person_id;',\n",
+    "    sep = '\\n')\n",
+    "  data.frame(cohortId = as.integer(cohortIds),\n",
+    "             cohortName = paste0('Phenotype ', cohortIds),\n",
+    "             json = '{}', sql = sql, stringsAsFactors = FALSE)\n",
+    "}"
+  ), file.path(plDir, "R/pl.R"))
   for (id in 1:4) writeLines("{}", file.path(pkgDir, sprintf("inst/cohorts/%d.json", id)))
 
   cohortSql <- list(
@@ -216,6 +241,7 @@ GROUP BY co.person_id;"
   if (!file.exists(file.path(pkgRoot, "DESCRIPTION"))) pkgRoot <- getwd()
   system2("R", c("CMD", "INSTALL", "--library", shQuote(libDir), shQuote(pkgRoot)), stdout = FALSE, stderr = FALSE)
   system2("R", c("CMD", "INSTALL", "--library", shQuote(libDir), shQuote(pkgDir)), stdout = FALSE, stderr = FALSE)
+  system2("R", c("CMD", "INSTALL", "--library", shQuote(libDir), shQuote(plDir)), stdout = FALSE, stderr = FALSE)
   .libPaths(c(libDir, .libPaths()))
   suppressWarnings(suppressMessages({
     library(UEHCoreAnalytics)

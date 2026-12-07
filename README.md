@@ -19,7 +19,13 @@ site-specific variables (connection, schemas, output folder) in `codeToRun.R`.
 - **Cohort generation** on top of `CohortGenerator`, taking the study's cohort
   definition set as an argument.
 - **Baseline characterization** via `CohortDiagnostics` /
-  `FeatureExtraction`.
+  `FeatureExtraction`, including optional **phenotype overlap covariates**
+  (`runCharacterizationAnalyses(..., overlapCohortPackage = "PhenotypeLibrary")`):
+  PhenotypeLibrary cohorts are instantiated into the cohort table and added as
+  cohort-based binary covariates (analysis id 973), so baseline characteristics
+  describe overlap with phenotypes — without characterizing the phenotype
+  cohorts themselves. Declare the phenotype ids in the study's
+  `inst/settings/PhenotypeCohorts.csv`.
 - **Incidence rate and time-to-event analysis** (Kaplan-Meier 3-year
   cumulative incidence, Poisson incidence rates with 95% CI, episodic vs
   chronic outcomes), driven by a caller-supplied settings data frame.

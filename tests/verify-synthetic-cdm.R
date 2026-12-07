@@ -199,6 +199,8 @@ writeLines(c("parameter,value",
              "caliper,0.5", "maxRatio,1"),
            file.path(pkgDir, "inst/settings/CohortMethodSettings.csv"))
 writeLines("900004", file.path(pkgDir, "inst/settings/conceptsToExclude.csv"))
+writeLines(c("cohortId,cohortName", "500,Fake phenotype"),
+           file.path(pkgDir, "inst/settings/PhenotypeCohorts.csv"))
 
 for (id in 1:4) writeLines("{}", file.path(pkgDir, sprintf("inst/cohorts/%d.json", id)))
 
@@ -228,6 +230,29 @@ GROUP BY co.person_id;"
 )
 for (id in names(cohortSql)) writeLines(cohortSql[[id]], file.path(pkgDir, sprintf("inst/sql/sql_server/%s.sql", id)))
 
+# fake phenotype package exporting getPlCohortDefinitionSet (for the overlap check)
+plDir <- file.path(workDir, "FakePhenoPkg")
+dir.create(file.path(plDir, "R"), recursive = TRUE)
+writeLines(c("Package: FakePhenoPkg", "Type: Package", "Title: Fake Phenotypes", "Version: 0.1.0",
+             "Authors@R: person('Test', 'Author', email='t@t.t', role=c('aut','cre'))",
+             "Description: Fake phenotype library for verification.", "Encoding: UTF-8", "License: MIT"),
+           file.path(plDir, "DESCRIPTION"))
+writeLines("export(getPlCohortDefinitionSet)", file.path(plDir, "NAMESPACE"))
+writeLines(paste0(
+  "getPlCohortDefinitionSet <- function(cohortIds) {\n",
+  "  sql <- paste(\n",
+  "    'DELETE FROM @target_database_schema.@target_cohort_table WHERE cohort_definition_id = @target_cohort_id;',\n",
+  "    'INSERT INTO @target_database_schema.@target_cohort_table (cohort_definition_id, subject_id, cohort_start_date, cohort_end_date)',\n",
+  "    'SELECT @target_cohort_id, co.person_id, MIN(co.condition_start_date), MIN(co.condition_start_date)',\n",
+  "    'FROM @cdm_database_schema.condition_occurrence co',\n",
+  "    'WHERE co.condition_concept_id = 900004 GROUP BY co.person_id;',\n",
+  "    sep = '\\n')\n",
+  "  data.frame(cohortId = as.integer(cohortIds),\n",
+  "             cohortName = paste0('Phenotype ', cohortIds),\n",
+  "             json = '{}', sql = sql, stringsAsFactors = FALSE)\n",
+  "}"
+), file.path(plDir, "R/pl.R"))
+
 # ------------------------------------------------------------------------------
 # 3. Install UEHCoreAnalytics + TestStudyPkg into a temp library
 # ------------------------------------------------------------------------------
@@ -238,6 +263,7 @@ if (!file.exists(file.path(pkgRoot, "DESCRIPTION"))) pkgRoot <- getwd()
 cat("Package root:", pkgRoot, "\n")
 system2("R", c("CMD", "INSTALL", "--library", shQuote(libDir), shQuote(pkgRoot)))
 system2("R", c("CMD", "INSTALL", "--library", shQuote(libDir), shQuote(pkgDir)))
+system2("R", c("CMD", "INSTALL", "--library", shQuote(libDir), shQuote(plDir)))
 .libPaths(c(libDir, .libPaths()))
 
 suppressWarnings(suppressMessages({
@@ -453,6 +479,32 @@ cmDetail <- if (inherits(cmRes, "error")) paste("ERROR:", conditionMessage(cmRes
                 if (is.null(r)) "none" else paste(sprintf("%.2f (%.2f-%.2f)", r$hazardRatio, r$ci95Lb, r$ci95Ub), collapse = " ")))
 }
 record("runComparativeEffectiveness (CohortMethod PS + Cox)", cmOk, cmDetail)
+
+# --- 4j. phenotype overlap covariates in characterization ----------------------
+ovRes <- tryCatch(
+  runCharacterizationAnalyses(config, studyPackage = "TestStudyPkg",
+                              cohortIds = c(1L, 2L),
+                              overlapCohortPackage = "FakePhenoPkg",
+                              exportSubFolder = "charOverlap",
+                              runBreakdownIndexEvents = FALSE, runInclusionStatistics = FALSE,
+                              runIncludedSourceConcepts = FALSE, runOrphanConcepts = FALSE,
+                              runVisitContext = FALSE, runIncidenceRate = FALSE,
+                              runTimeSeries = FALSE),
+  error = function(e) e)
+ovDir <- file.path(outFolder, "charOverlap")
+ovOk <- !inherits(ovRes, "error") &&
+  file.exists(file.path(ovDir, "temporal_covariate_ref.csv"))
+ovDetail <- if (inherits(ovRes, "error")) paste("ERROR:", conditionMessage(ovRes)) else {
+  ref <- read.csv(file.path(ovDir, "temporal_covariate_ref.csv"))
+  cc <- read.csv(file.path(ovDir, "cohort.csv"))
+  aidCol <- intersect(c("analysisId", "analysis_id"), names(ref))
+  idCol <- intersect(c("cohortDefinitionId", "cohort_definition_id", "cohort_id"), names(cc))
+  nPhen <- sum(ref[[aidCol[1]]] == 973)
+  paste(sprintf("overlap covariates (analysis 973): %d; characterized cohorts: %s (phenotype 500 not among them: %s)",
+                nPhen, paste(cc[[idCol[1]]], collapse = ","), !(500 %in% cc[[idCol[1]]])))
+}
+record("runCharacterizationAnalyses with phenotype overlap covariates", ovOk && !inherits(ovRes, "error") &&
+         grepl("analysis 973.: [1-9]", ovDetail) && grepl("TRUE", ovDetail), ovDetail)
 
 dbDisconnect(con)
 

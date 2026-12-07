@@ -393,6 +393,24 @@ loadCharacterizationSettings <- function(studyPackage,
 #' @param appendDerivedCohorts Logical. If \code{TRUE} (default) and derived
 #'   cohorts are included, append them into \code{config$cohortTable} before
 #'   the diagnostics call (required for the single-call design).
+#' @param overlapCohortPackage Package exporting \code{getPlCohortDefinitionSet}
+#'   whose cohorts should be used as \strong{overlap covariates} in the
+#'   characterization (e.g. \code{"PhenotypeLibrary"} for OHDSI PhenotypeLibrary
+#'   phenotypes). \code{NULL} (default) disables this. The overlap cohorts are
+#'   instantiated into \code{config$cohortTable} and added as cohort-based
+#'   binary covariates (analysis id 973) to the temporal covariate settings -
+#'   they are NOT added to the characterized cohort definition set, so no
+#'   baseline characterization is run on them.
+#' @param overlapCohortsFile CSV in the study package's \code{inst/settings/}
+#'   listing the overlap cohort ids (columns \code{cohortId}, \code{cohortName}).
+#'   Default \code{"PhenotypeCohorts.csv"}. Ignored when \code{overlapCohortIds}
+#'   is given.
+#' @param overlapCohortIds Optional integer vector of overlap cohort ids
+#'   (codeToRun level); overrides \code{overlapCohortsFile}.
+#' @param generateOverlapCohorts Logical. If \code{TRUE} (default),
+#'   (re)generate the overlap cohorts into \code{config$cohortTable} with
+#'   \pkg{CohortGenerator} before the diagnostics call. Set \code{FALSE} to
+#'   reuse rows already present.
 #' @param exportSubFolder   Subfolder of \code{config$outputFolder} where the
 #'   diagnostics results are written. Default \code{"baselineCharacteristics"}.
 #' @param runTemporalCohortCharacterization,runBreakdownIndexEvents,runInclusionStatistics,runIncludedSourceConcepts,runVisitContext,runCohortRelationship,runIncidenceRate,runOrphanConcepts,runTimeSeries
@@ -414,6 +432,10 @@ runCharacterizationAnalyses <- function(config,
                                         derivedCohortsFile  = NULL,
                                         derivedCohortTable  = NULL,
                                         appendDerivedCohorts = TRUE,
+                                        overlapCohortPackage = NULL,
+                                        overlapCohortsFile  = "PhenotypeCohorts.csv",
+                                        overlapCohortIds    = NULL,
+                                        generateOverlapCohorts = TRUE,
                                         exportSubFolder     = "baselineCharacteristics",
                                         runTemporalCohortCharacterization = TRUE,
                                         runBreakdownIndexEvents           = TRUE,
@@ -520,6 +542,91 @@ runCharacterizationAnalyses <- function(config,
     FeatureExtraction::createTemporalCovariateSettings,
     covariateArgs
   )
+
+  # --------------------------------------------------------------------------
+  # Optional overlap cohorts (e.g. PhenotypeLibrary phenotypes): instantiate
+  # them into the cohort table and add them as cohort-based binary covariates
+  # (analysis id 973) - they are NOT part of the characterized definition set.
+  # --------------------------------------------------------------------------
+  if (!is.null(overlapCohortPackage)) {
+    checkmate::assertString(overlapCohortPackage, min.chars = 1)
+    checkmate::assertString(overlapCohortsFile, min.chars = 1)
+    checkmate::assertLogical(generateOverlapCohorts, len = 1)
+    if (!is.null(overlapCohortIds)) checkmate::assertIntegerish(overlapCohortIds)
+
+    if (is.null(overlapCohortIds)) {
+      phenPath <- system.file("settings", overlapCohortsFile, package = studyPackage)
+      if (!nzchar(phenPath)) {
+        stop("Overlap cohorts file not found in study package '", studyPackage,
+             "': inst/settings/", overlapCohortsFile,
+             " (or pass overlapCohortIds directly).")
+      }
+      phenDf <- readr::read_csv(phenPath, show_col_types = FALSE)
+      checkmate::assertNames(names(phenDf), must.include = "cohortId")
+      overlapCohortIds <- as.integer(phenDf$cohortId)
+    }
+    if (length(overlapCohortIds) == 0) {
+      stop("No overlap cohort ids selected (empty ", overlapCohortsFile,
+           " / overlapCohortIds).")
+    }
+    collision <- intersect(overlapCohortIds, c(basePool, derivedPool))
+    if (length(collision) > 0) {
+      stop("Overlap cohort id(s) collide with study cohort ids: ",
+           paste(collision, collapse = ", "),
+           ". Use ids that do not collide with ", cohortsToCreateFile,
+           if (!is.null(derivedCohortsFile)) paste0(" or ", derivedCohortsFile) else "", ".")
+    }
+    if (!requireNamespace(overlapCohortPackage, quietly = TRUE)) {
+      stop("Package '", overlapCohortPackage, "' is not installed; it must provide ",
+           "getPlCohortDefinitionSet() (e.g. remotes::install_github('OHDSI/PhenotypeLibrary')).")
+    }
+    getPlSet <- utils::getFromNamespace("getPlCohortDefinitionSet", overlapCohortPackage)
+    overlapSet <- getPlSet(cohortIds = overlapCohortIds)
+    missing <- setdiff(overlapCohortIds, overlapSet$cohortId)
+    if (length(missing) > 0) {
+      stop("Overlap cohort id(s) not found in package '", overlapCohortPackage,
+           "': ", paste(missing, collapse = ", "))
+    }
+
+    if (generateOverlapCohorts) {
+      cohortTableNames <- CohortGenerator::getCohortTableNames(cohortTable = config$cohortTable)
+      CohortGenerator::createCohortTables(
+        connectionDetails    = config$connectionDetails,
+        cohortTableNames     = cohortTableNames,
+        cohortDatabaseSchema = config$cohortDatabaseSchema,
+        incremental          = TRUE
+      )
+      ParallelLogger::logInfo(
+        "Generating ", nrow(overlapSet), " overlap cohort(s) from package '",
+        overlapCohortPackage, "' into table '", config$cohortTable, "'"
+      )
+      CohortGenerator::generateCohortSet(
+        connectionDetails    = config$connectionDetails,
+        cdmDatabaseSchema    = config$cdmDatabaseSchema,
+        cohortDatabaseSchema = config$cohortDatabaseSchema,
+        cohortTableNames     = cohortTableNames,
+        cohortDefinitionSet  = overlapSet,
+        incremental          = TRUE
+      )
+    }
+
+    overlapFeSettings <- FeatureExtraction::createCohortBasedTemporalCovariateSettings(
+      analysisId                   = 973L,
+      covariateCohortDatabaseSchema = config$cohortDatabaseSchema,
+      covariateCohortTable         = config$cohortTable,
+      covariateCohorts             = overlapSet[, c("cohortId", "cohortName"), drop = FALSE],
+      valueType                    = "binary",
+      temporalStartDays            = covariateArgs$temporalStartDays,
+      temporalEndDays              = covariateArgs$temporalEndDays
+    )
+    # NB: wrap in list() - c() would strip the "covariateSettings" class and
+    # CohortDiagnostics' class assertion would fail with NA
+    temporalCovariateSettings <- list(temporalCovariateSettings, overlapFeSettings)
+    ParallelLogger::logInfo(
+      "Added ", nrow(overlapSet), " overlap cohort(s) as cohort-based binary ",
+      "covariates (analysis id 973); they are not characterized themselves."
+    )
+  }
 
   # --------------------------------------------------------------------------
   # ONE executeDiagnostics() call for all selected cohorts
