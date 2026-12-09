@@ -724,6 +724,11 @@ runComparativeEffectiveness <- function(config,
     if (is.null(om)) next
 
     est <- om$outcomeModelTreatmentEstimate
+    if (is.null(est) || is.null(est$logRr) || !is.numeric(est$logRr) || is.na(est$logRr)) {
+      ParallelLogger::logWarn("    outcome model produced no treatment estimate for outcome ",
+                             outcomeId, " (empty arm or zero events?) - skipping")
+      next
+    }
     resultList[[length(resultList) + 1L]] <- data.frame(
       databaseId        = config$databaseId,
       targetId          = targetId,
