@@ -14,7 +14,8 @@
 -- Parameters (SqlRender; do NOT repeat these token names in comments - SqlRender
 -- renders @tokens even inside comments):
 --   cohort_database_schema, cohort_table, derived_cohort_table, stage_ids,
---   pivot_list, select_list, window_list, obs_join, obs_end_col, group_list
+--   pivot_list, select_list, window_list, obs_join, obs_end_col,
+--   birth_join, birth_col, group_list
 
 DROP TABLE IF EXISTS #derived_stage_raw;
 
@@ -36,6 +37,7 @@ SELECT
   @select_list
   @window_list
   @obs_end_col
+  @birth_col
 INTO #derived_stage
 FROM (
   SELECT
@@ -45,5 +47,6 @@ FROM (
   GROUP BY r0.subject_id
 ) p
 @obs_join
+@birth_join
 LEFT JOIN #derived_stage_raw r ON r.subject_id = p.subject_id
 GROUP BY @group_list;

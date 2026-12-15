@@ -150,3 +150,30 @@ test_that("characterization runs in one executeDiagnostics call over base+derive
   expect_length(idCol, 1)
   expect_setequal(cc[[idCol[1]]], c(1, 2, 3, 4, 90001)) # all base + appended derived
 })
+
+test_that("derived cohorts by index year and age at index (YEAR/AGE tokens)", {
+  skip_if_not_installed("RSQLite")
+  synth <- buildSyntheticCdm()
+  con <- DBI::dbConnect(RSQLite::SQLite(), synth$cdmFile)
+  on.exit(DBI::dbDisconnect(con))
+  if (!DBI::dbExistsTable(con, "cohort")) {
+    generateStudyCohorts(synth$config, studyPackage = "TestStudyPkg", incremental = FALSE)
+  }
+  createDerivedCohorts(synth$config, studyPackage = "TestStudyPkg",
+                       derivedCohortTable = "cohort_derived_age",
+                       derivedCohortsFile = "DerivedCohortsAge.csv",
+                       appendToBase = FALSE)
+  # manual expectation: cohort 1 starts are all in 2011; age = 2011 - year_of_birth
+  df <- DBI::dbGetQuery(con, paste(
+    "SELECT c.subject_id, c.cohort_start_date AS start, p.year_of_birth AS yob",
+    "FROM cohort c JOIN person p ON p.person_id = c.subject_id",
+    "WHERE c.cohort_definition_id = 1"))
+  df$year <- as.integer(format(as.Date(df$start / 86400, origin = "1970-01-01"), "%Y"))
+  df$age <- df$year - df$yob
+  getN <- function(id) DBI::dbGetQuery(con, sprintf(
+    "SELECT COUNT(DISTINCT subject_id) AS n FROM cohort_derived_age WHERE cohort_definition_id = %d", id))$n
+  expect_equal(getN(91002), sum(df$year == 2011))             # YEAR(2011,2011)
+  expect_equal(getN(91001), sum(df$age >= 40 & df$age <= 80)) # AGE(40,80)
+  expect_equal(getN(91003), sum(df$age >= 40 & df$age <= 80 & df$year == 2011))
+  expect_equal(getN(91002), 120) # all cohort-1 subjects start in 2011
+})

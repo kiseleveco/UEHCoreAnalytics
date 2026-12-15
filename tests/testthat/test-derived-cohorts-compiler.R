@@ -98,3 +98,36 @@ test_that("observationEnd compiles to the s.obs_end staging column (no subquery)
   expect_true(c$needsObsEnd[1])
   expect_false(any(grepl("SELECT", c$endExpr)))
 })
+
+test_that("YEAR and AGE where tokens compile to scalar staging expressions", {
+  sp <- .bpaSpec()[1, , drop = FALSE]
+  sp$where <- "YEAR(2015,2019) & AGE(40,80) & !AGE(0,17)"
+  c <- compileDerivedCohortSpec(sp, .baseIds)
+  w <- c$whereExpr[1]
+  expect_match(w, "\\(YEAR\\(s.c1768_start\\)\\) >= 2015 AND \\(YEAR\\(s.c1768_start\\)\\) <= 2019")
+  expect_match(w, "\\(DATEDIFF\\(year, s.birth, s.c1768_start\\)\\) >= 40")
+  expect_match(w, "NOT \\(.*DATEDIFF\\(year, s.birth, s.c1768_start\\).*0.*17", perl = TRUE)
+  expect_true(c$needsBirth[1])
+  # no subqueries introduced
+  expect_false(any(grepl("\\(\\s*SELECT|EXISTS\\s*\\(", w)))
+  # rows without AGE do not need the birth column
+  c2 <- compileDerivedCohortSpec(.bpaSpec(), .baseIds)
+  expect_false(any(c2$needsBirth))
+  # invalid bounds rejected
+  sp$where <- "AGE(80,40)"
+  expect_error(compileDerivedCohortSpec(sp, .baseIds), "lo \\(80\\) > hi")
+  sp$where <- "YEAR(2015)"
+  expect_error(compileDerivedCohortSpec(sp, .baseIds), "two integer bounds")
+})
+
+test_that("sqlite dialect dateYear/ageYears use strftime on epoch seconds", {
+  sp <- .bpaSpec()[1, , drop = FALSE]
+  sp$where <- "AGE(40,80)"
+  c <- compileDerivedCohortSpec(sp, .baseIds,
+                                dateYear = function(x) sprintf("CAST(strftime('%%Y', %s, 'unixepoch') AS INTEGER)", x),
+                                ageYears = function(birth, x) paste0(
+                                  "CAST(strftime('%Y', ", x, ", 'unixepoch') AS INTEGER) - ",
+                                  "CAST(strftime('%Y', ", birth, ", 'unixepoch') AS INTEGER)"))
+  expect_match(c$whereExpr[1], "strftime")
+  expect_match(c$whereExpr[1], "s.birth")
+})

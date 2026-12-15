@@ -183,6 +183,11 @@ buildSyntheticCdm <- function(seed = 42) {
   writeLines("900004", file.path(pkgDir, "inst/settings/conceptsToExclude.csv"))
   writeLines(c("cohortId,cohortName", "500,Fake phenotype"),
              file.path(pkgDir, "inst/settings/PhenotypeCohorts.csv"))
+  writeLines(c("cohortId,cohortName,anchorCohortId,start,end,where",
+               '91001,Age 40-80 at index,1,START(1),anchor,"AGE(40,80)"',
+               '91002,Index year 2011,1,START(1),anchor,"YEAR(2011,2011)"',
+               '91003,Age 40-80 and year 2011,1,START(1),anchor,"AGE(40,80) & YEAR(2011,2011)"'),
+             file.path(pkgDir, "inst/settings/DerivedCohortsAge.csv"))
 
   # --- fake phenotype package exporting getPlCohortDefinitionSet -------------
   plDir <- file.path(workDir, "FakePhenoPkg")

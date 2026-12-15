@@ -52,6 +52,8 @@ cohort, **in build order** (a row may anchor on an earlier derived row):
 | `IN(<ids>[,lo,hi])` | subject has an entry among `ids` within `[lo, hi]` days of the anchor start |
 | `OUT(<ids>[,lo,hi])` | subject has **no** entry among `ids` within the window |
 | `FIRST(<id> OF <ids>)` | the first exposure among `ids` is `id` (list order = tie priority) |
+| `YEAR(<lo,hi>)` | calendar year of the **anchor start date** is within `[lo, hi]` (e.g. `YEAR(2015,2019)`) |
+| `AGE(<lo,hi>)` | age in years at the **anchor start date** is within `[lo, hi]` (e.g. `AGE(40,80)`); uses `person.birth_datetime` |
 
 Omitted `lo,hi` uses the `defaultWindowDays` argument of
 `createDerivedCohorts()` (default `c(-30, 180)`).

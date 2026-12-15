@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to UEHCoreAnalytics are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow the
+release tags (`v0.1`, ...).
+
+## [Unreleased]
+
+### Added
+
+- Derived-cohort DSL: new `where` tokens `YEAR(lo,hi)` (calendar year of the
+  anchor cohort start within `[lo, hi]`) and `AGE(lo,hi)` (age in years at the
+  anchor start within `[lo, hi]`, based on `person.birth_datetime`). Both
+  compile to scalar expressions over staging columns - no correlated
+  subqueries, so they stay Redshift-safe. Dialect-specific date helpers
+  (`YEAR`/`DATEDIFF(year, ...)` on SQL Server, `strftime` on sqlite epoch
+  dates) follow the existing `dateAddDay` pattern. The staging template
+  `derivedStage.sql` optionally joins `person` to provide `s.birth`.
+
+## [0.1.0] - 2026-12-09
+
+Initial release (tag `v0.1`). Library-only core package for OHDSI/OMOP study
+packages: `createCoreConfig()`/`validateCoreConfig()`, cohort generation from
+`CohortsToCreate.csv`, derived cohorts from `DerivedCohorts.csv`
+(Redshift-safe compiled SQL), baseline characterization via
+`runCharacterizationAnalyses()` (single `executeDiagnostics()` call, optional
+PhenotypeLibrary overlap covariates), `runIncidenceRates()`,
+`runTimeToEvent()` (KM + Aalen-Johansen), `runTimeDistributionAnalysis()`,
+`runComparativeEffectiveness()` (CohortMethod PS + Cox), small-cell
+suppression, and shared SqlRender SQL templates.
