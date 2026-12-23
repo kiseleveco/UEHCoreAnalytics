@@ -105,8 +105,8 @@ test_that("YEAR and AGE where tokens compile to scalar staging expressions", {
   c <- compileDerivedCohortSpec(sp, .baseIds)
   w <- c$whereExpr[1]
   expect_match(w, "\\(YEAR\\(s.c1768_start\\)\\) >= 2015 AND \\(YEAR\\(s.c1768_start\\)\\) <= 2019")
-  expect_match(w, "\\(DATEDIFF\\(year, s.birth, s.c1768_start\\)\\) >= 40")
-  expect_match(w, "NOT \\(.*DATEDIFF\\(year, s.birth, s.c1768_start\\).*0.*17", perl = TRUE)
+  expect_match(w, "YEAR\\(s.c1768_start\\) - s.birth_year\\)\\) >= 40")
+  expect_match(w, "NOT \\(.*YEAR\\(s.c1768_start\\) - s.birth_year.*0.*17", perl = TRUE)
   expect_true(c$needsBirth[1])
   # no subqueries introduced
   expect_false(any(grepl("\\(\\s*SELECT|EXISTS\\s*\\(", w)))
@@ -125,9 +125,8 @@ test_that("sqlite dialect dateYear/ageYears use strftime on epoch seconds", {
   sp$where <- "AGE(40,80)"
   c <- compileDerivedCohortSpec(sp, .baseIds,
                                 dateYear = function(x) sprintf("CAST(strftime('%%Y', %s, 'unixepoch') AS INTEGER)", x),
-                                ageYears = function(birth, x) paste0(
-                                  "CAST(strftime('%Y', ", x, ", 'unixepoch') AS INTEGER) - ",
-                                  "CAST(strftime('%Y', ", birth, ", 'unixepoch') AS INTEGER)"))
+                                ageYears = function(birthYear, x) paste0(
+                                  "CAST(strftime('%Y', ", x, ", 'unixepoch') AS INTEGER) - ", birthYear))
   expect_match(c$whereExpr[1], "strftime")
-  expect_match(c$whereExpr[1], "s.birth")
+  expect_match(c$whereExpr[1], "s.birth_year")
 })

@@ -208,15 +208,16 @@ DAYS_3YR <- 1095
       right = TRUE, include.lowest = TRUE)
 }
 
-# Dialect-aware "age in years at index" expression. SqlRender does not translate
-# inside parameter values, so the expression is baked in R.
-# birthCol = "p.birth_datetime"; indexExpr = "t.cohort_start_date" (TTE) or
-# "x.index_date" (IR detail templates).
+# Dialect-aware "age in years at index" expression = YEAR(index) - year_of_birth
+# (exactly DATEDIFF(year, birth, index) semantics, but robust to CDMs where
+# person.birth_datetime is NULL - only year_of_birth is mandatory in OMOP).
+# SqlRender does not translate inside parameter values, so baked in R.
+# indexExpr = "t.cohort_start_date" (TTE) or "x.index_date" (IR detail templates).
 .ageYearsExpr <- function(dbms) {
   if (identical(dbms, "sqlite")) {
-    function(birthCol, indexExpr) sprintf("((%s - %s) / 31557600.0)", indexExpr, birthCol)
+    function(indexExpr, yobCol) sprintf("(CAST(strftime('%%Y', %s, 'unixepoch') AS INTEGER) - %s)", indexExpr, yobCol)
   } else {
-    function(birthCol, indexExpr) sprintf("DATEDIFF(year, %s, %s)", birthCol, indexExpr)
+    function(indexExpr, yobCol) sprintf("(YEAR(%s) - %s)", indexExpr, yobCol)
   }
 }
 
@@ -236,7 +237,7 @@ DAYS_3YR <- 1095
       "INNER JOIN ", cdmDatabaseSchema, ".person p ON p.person_id = ", alias, ".subject_id"
     )
     if ("sex" %in% stratifyBy)     cols <- c(cols, "p.gender_concept_id AS sex_raw")
-    if ("ageGroup" %in% stratifyBy) cols <- c(cols, paste0(ageYears("p.birth_datetime", indexExpr), " AS age_raw"))
+    if ("ageGroup" %in% stratifyBy) cols <- c(cols, paste0(ageYears(indexExpr, "p.year_of_birth"), " AS age_raw"))
   }
   stratumSelect <- if (length(cols) > 0) paste0(paste(cols, collapse = ",\n  "), ",\n  ") else ""
   list(personJoin = personJoin, stratumSelect = stratumSelect)
@@ -534,7 +535,8 @@ runIncidenceRates <- function(config,
           }
         }
       } else {
-        for (lvl in unique(detail[[col]])) {
+        lvls <- unique(detail[[col]])
+        for (lvl in lvls[!is.na(lvls)]) {  # skip NA level (no empty stratum rows)
           sub <- detail[!is.na(detail[[col]]) & detail[[col]] == lvl, , drop = FALSE]
           r <- .irRow(targetId, outcomeId, outcomeName, type,
                       nPersons = nrow(sub), nEvents = sum(sub$nEvents),
@@ -707,7 +709,8 @@ runTimeToEvent <- function(config,
         cols <- if (s == "comorbidity") names(comorbidityNames) else s
         for (col in cols) {
           merged <- merge(tte, strataDf, by = "subjectId", all.x = TRUE)
-          for (lvl in unique(merged[[col]])) {
+          lvls <- unique(merged[[col]])
+          for (lvl in lvls[!is.na(lvls)]) {  # skip NA level (no empty stratum rows)
             sub <- merged[!is.na(merged[[col]]) & merged[[col]] == lvl, , drop = FALSE]
             if (nrow(sub) > 0) {
               groups[[length(groups) + 1L]] <- list(stratum = col, value = as.character(lvl), data = sub)

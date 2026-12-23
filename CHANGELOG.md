@@ -6,6 +6,16 @@ release tags (`v0.1`, ...).
 
 ## [Unreleased]
 
+### Fixed
+
+- Age calculation now uses `person.year_of_birth` (`YEAR(index) - year_of_birth`,
+  identical to `DATEDIFF(year, birth, index)`) instead of `person.birth_datetime`
+  in `runIncidenceRates()`/`runTimeToEvent()` ageGroup stratification and in the
+  derived-cohort `AGE(lo,hi)` token. CDMs with NULL `birth_datetime` (e.g.
+  MarketScan) previously produced all-NULL ages, i.e. a single empty `ageGroup`
+  stratum row with `stratumValue = NA`.
+- Stratified IR/TTE no longer emit empty rows for NA stratum levels.
+
 ### Changed
 
 - `runTimeToEvent()` and `runIncidenceRates()` with `stratifyBy` now return the

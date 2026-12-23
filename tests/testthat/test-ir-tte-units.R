@@ -96,7 +96,7 @@ test_that("stratum SQL fragments: person join baked with schema, s.-qualified co
   expect_match(s$personJoin, "INNER JOIN cdm.dbo.person p ON p.person_id = t.subject_id")
   expect_match(s$stratumSelect, "t.subject_id AS subject_id")
   expect_match(s$stratumSelect, "p.gender_concept_id AS sex_raw")
-  expect_match(s$stratumSelect, "DATEDIFF\\(year, p.birth_datetime, t.cohort_start_date\\) AS age_raw")
+  expect_match(s$stratumSelect, "\\(YEAR\\(t.cohort_start_date\\) - p.year_of_birth\\) AS age_raw")
   s0 <- UEHCoreAnalytics:::.buildStratumSelect(
     "t", needSubjectId = FALSE, stratifyBy = character(0),
     cdmDatabaseSchema = "cdm.dbo", indexExpr = "t.cohort_start_date",

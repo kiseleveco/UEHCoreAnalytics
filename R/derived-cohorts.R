@@ -27,7 +27,7 @@
 #          & YEAR(<lo,hi>) & AGE(<lo,hi>)
 # Omitted lo,hi default to defaultWindowDays. FIRST list order = tie priority.
 # YEAR = calendar year of the anchor start; AGE = age in years at the anchor
-# start (pulls person.birth_datetime into the staging table).
+# start (pulls person.year_of_birth into the staging table as birth_year).
 # Row order = build order; anchorCohortId may reference an earlier derived row.
 #
 # Compiled expressions reference the staging alias "s" (see derivedInsert.sql)
@@ -225,7 +225,7 @@
     if (fn %in% c("YEAR", "AGE")) {
       # YEAR(lo,hi): calendar year of the anchor start in [lo,hi].
       # AGE(lo,hi): age in years at the anchor start in [lo,hi] (needs the
-      # person birth date in the staging table -> s.birth).
+      # person year_of_birth in the staging table -> s.birth_year).
       args <- trimws(strsplit(inner, ",", fixed = TRUE)[[1]])
       if (length(args) != 2 || !all(grepl("^-?\\d+$", args))) {
         stop("Row ", rowN, ": invalid ", fn, " token '", tok,
@@ -240,7 +240,7 @@
         ctx$dateYear(anchorStart)
       } else {
         st$needsBirth <- TRUE
-        ctx$ageYears("s.birth", anchorStart)
+        ctx$ageYears("s.birth_year", anchorStart)  # age = YEAR(index) - year_of_birth
       }
       pred <- paste0("(", expr, ") >= ", bounds[1], " AND (", expr, ") <= ", bounds[2])
       parts <- c(parts, if (neg) paste0("NOT (", pred, ")") else pred)
@@ -313,9 +313,12 @@
 #' @param dateYear          Function \code{(x)} producing the calendar year of a
 #'   date as an integer (default SQL Server \code{YEAR}). Used by
 #'   \code{YEAR(lo,hi)} where tokens.
-#' @param ageYears          Function \code{(birth, x)} producing age in years
-#'   between a birth date and date \code{x} (default SQL Server
-#'   \code{DATEDIFF(year, birth, x)}). Used by \code{AGE(lo,hi)} where tokens.
+#' @param ageYears          Function \code{(birthYear, x)} producing age in years
+#'   as \code{YEAR(x) - birthYear} (default SQL Server
+#'   \code{YEAR(x) - birthYear}; identical to \code{DATEDIFF(year, birth, x)}
+#'   but robust to CDMs where \code{person.birth_datetime} is NULL - the stage
+#'   carries \code{person.year_of_birth} as \code{s.birth_year}). Used by
+#'   \code{AGE(lo,hi)} where tokens.
 #'
 #' @return A data frame with one row per derived cohort and columns
 #'   \code{cohortId}, \code{cohortName}, \code{anchorCohortId},
@@ -336,7 +339,7 @@ compileDerivedCohortSpec <- function(spec,
                                      derivedCohortTable = "cohort_derived",
                                      dateAddDay = function(n, x) sprintf("DATEADD(day, %d, %s)", n, x),
                                      dateYear  = function(x) sprintf("YEAR(%s)", x),
-                                     ageYears  = function(birth, x) sprintf("DATEDIFF(year, %s, %s)", birth, x)) {
+                                     ageYears  = function(birthYear, x) sprintf("(YEAR(%s) - %s)", x, birthYear)) {
   checkmate::assertDataFrame(spec)
   required <- c("cohortId", "cohortName", "anchorCohortId", "start", "end", "where")
   checkmate::assertNames(names(spec), must.include = required)
@@ -346,7 +349,7 @@ compileDerivedCohortSpec <- function(spec,
   checkmate::assertNumeric(defaultWindowDays, len = 2)
   checkmate::assertFunction(dateAddDay, args = c("n", "x"))
   checkmate::assertFunction(dateYear, args = "x")
-  checkmate::assertFunction(ageYears, args = c("birth", "x"))
+  checkmate::assertFunction(ageYears, args = c("birthYear", "x"))
   if (defaultWindowDays[1] > defaultWindowDays[2]) {
     stop("defaultWindowDays: lo (", defaultWindowDays[1], ") > hi (", defaultWindowDays[2], ").")
   }
@@ -430,7 +433,7 @@ compileDerivedCohortSpec <- function(spec,
 #'     OF <ids>)} (first exposure among ids is id), \code{YEAR(<lo,hi>)}
 #'     (calendar year of the anchor start within [lo, hi]), \code{AGE(<lo,hi>)}
 #'     (age in years at the anchor start within [lo, hi]; uses
-#'     \code{person.birth_datetime}), combined with \code{ & }.
+#'     \code{person.year_of_birth} via YEAR(anchor start) - year_of_birth), combined with \code{ & }.
 #' }
 #' Omitted \code{lo,hi} default to \code{defaultWindowDays}. Row order is the
 #' build order; \code{anchorCohortId} may reference an earlier derived row.
@@ -493,9 +496,8 @@ createDerivedCohorts <- function(config,
   if (identical(dbms, "sqlite")) {
     dateAddDay <- function(n, x) sprintf("(%s + %s)", x, format(as.numeric(n) * 86400, scientific = FALSE, trim = TRUE))
     dateYear   <- function(x) sprintf("CAST(strftime('%%Y', %s, 'unixepoch') AS INTEGER)", x)
-    ageYears   <- function(birth, x) paste0(
-      "CAST(strftime('%Y', ", x, ", 'unixepoch') AS INTEGER) - ",
-      "CAST(strftime('%Y', ", birth, ", 'unixepoch') AS INTEGER)"
+    ageYears   <- function(birthYear, x) paste0(
+      "CAST(strftime('%Y', ", x, ", 'unixepoch') AS INTEGER) - ", birthYear
     )
   } else {
     dateAddDay <- function(n, x) sprintf("DATEADD(day, %d, %s)", as.integer(n), x)
@@ -602,7 +604,7 @@ createDerivedCohorts <- function(config,
     birthJoin <- if (needsBirth) {
       paste0("\nLEFT JOIN ", config$cdmDatabaseSchema, ".person per ON per.person_id = p.subject_id")
     } else ""
-    birthCol <- if (needsBirth) ",\n  MIN(per.birth_datetime) AS birth" else ""
+    birthCol <- if (needsBirth) ",\n  MIN(per.year_of_birth) AS birth_year" else ""
 
     stageSql <- SqlRender::loadRenderTranslateSql(
       sqlFilename            = "derivedStage.sql",
