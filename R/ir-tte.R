@@ -281,7 +281,7 @@ DAYS_3YR <- 1095
 
 # Unstratified IR via the aggregated templates (existing behaviour).
 .calculateIR <- function(connection, config, dbms, targetId, outcomeId, outcomeName,
-                         isEpisodic, minCellCount) {
+                         isEpisodic, minCellCount, stratum = NA_character_) {
   sqlFile <- if (isEpisodic) "getIRDataEpisodic.sql" else "getIRDataChronic.sql"
   sql <- .loadCoreSql(sqlFile, dbms,
                       cohort_database_schema = config$cohortDatabaseSchema,
@@ -294,7 +294,8 @@ DAYS_3YR <- 1095
          type = if (isEpisodic) "episodic" else "chronic",
          nPersons = row$nPersons, nEvents = row$nEvents, personYears = row$personYears,
          minCellCount = minCellCount, databaseId = config$databaseId,
-         targetName = NA_character_)
+         targetName = NA_character_,
+         stratum = stratum, stratumValue = NA_character_)
 }
 
 # Per-target Charlson scores (charlsonSetup must have run on this connection).
@@ -399,10 +400,13 @@ DAYS_3YR <- 1095
 #' Optional stratification (\code{stratifyBy}, subset of
 #' \code{c("sex", "ageGroup", "charlson", "comorbidity")}): the analysis is
 #' repeated within each stratum level; results carry \code{stratum} /
-#' \code{stratumValue} columns. Age groups default to 10-year bands, customisable
-#' via \code{ageBreaks}; Charlson uses the FeatureExtraction Romano 17-category
-#' score grouped 0/1/2/3+; comorbidity presence = entry into a comorbidity cohort
-#' (from \code{inst/settings/Comorbidities.csv}) strictly before the index date.
+#' \code{stratumValue} columns. The overall (unstratified) analysis is ALWAYS
+#' included as well, as rows with \code{stratum = NA} - so one call gives both
+#' the unstratified and the stratified results. Age groups default to 10-year
+#' bands, customisable via \code{ageBreaks}; Charlson uses the FeatureExtraction
+#' Romano 17-category score grouped 0/1/2/3+; comorbidity presence = entry
+#' into a comorbidity cohort (from \code{inst/settings/Comorbidities.csv})
+#' strictly before the index date.
 #'
 #' @param config            A config object created by \code{\link{createCoreConfig}}.
 #' @param studyPackage      Name of the study package holding the settings CSVs.
@@ -468,11 +472,13 @@ runIncidenceRates <- function(config,
     ParallelLogger::logInfo("IR: ", targetName, " (", targetId, ") -> ",
                             outcomeName, " (", outcomeId, ") [", type, "]")
 
+    # overall (unstratified) row is ALWAYS computed first (stratum = NA marks
+    # it), so a stratified call returns overall + strata in one call
+    r <- .calculateIR(connection, config, dbms, targetId, outcomeId, outcomeName,
+                      isEpisodic, config$minCellCount)
+    r$target <- targetName
+    allRows[[length(allRows) + 1L]] <- r
     if (!stratified) {
-      r <- .calculateIR(connection, config, dbms, targetId, outcomeId, outcomeName,
-                        isEpisodic, config$minCellCount)
-      r$target <- targetName
-      allRows[[length(allRows) + 1L]] <- r
       next
     }
 
@@ -565,7 +571,9 @@ runIncidenceRates <- function(config,
 #' database/study-specific setting passed from the study's \code{codeToRun.R},
 #' not from the settings CSV.
 #'
-#' Stratification works as in \code{\link{runIncidenceRates}}.
+#' Stratification works as in \code{\link{runIncidenceRates}}: one call returns
+#' the overall (unstratified) results (\code{stratum = NA}) plus one row set per
+#' stratum level.
 #'
 #' @param config            A config object created by \code{\link{createCoreConfig}}.
 #' @param studyPackage      Name of the study package holding the settings CSVs.
@@ -691,10 +699,10 @@ runTimeToEvent <- function(config,
       )
     }
 
-    # groups to analyse: one (overall) or one per stratum level
+    # groups to analyse: ALWAYS the overall (unstratified) group first (output
+    # rows with stratum = NA), plus one group per stratum level when stratified
     groups <- list(list(stratum = NULL, value = NULL, data = tte))
     if (stratified) {
-      groups <- list()
       for (s in stratifyBy) {
         cols <- if (s == "comorbidity") names(comorbidityNames) else s
         for (col in cols) {
@@ -713,7 +721,9 @@ runTimeToEvent <- function(config,
       ids <- data.frame(
         databaseId = config$databaseId, targetId = targetId, target = targetName,
         outcomeId = outcomeId, outcome = outcomeName,
-        type = if (isChronic) "chronic" else "episodic", stringsAsFactors = FALSE
+        type = if (isChronic) "chronic" else "episodic",
+        stratum = NA_character_, stratumValue = NA_character_,
+        stringsAsFactors = FALSE
       )
       if (!is.null(g$stratum)) {
         ids$stratum <- g$stratum

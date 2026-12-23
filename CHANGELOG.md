@@ -6,6 +6,13 @@ release tags (`v0.1`, ...).
 
 ## [Unreleased]
 
+### Changed
+
+- `runTimeToEvent()` and `runIncidenceRates()` with `stratifyBy` now return the
+  overall (unstratified) analysis **in addition to** the per-stratum results,
+  in the same call: overall rows carry `stratum = NA`. Previously
+  stratification replaced the overall analysis.
+
 ### Added
 
 - Derived-cohort DSL: new `where` tokens `YEAR(lo,hi)` (calendar year of the

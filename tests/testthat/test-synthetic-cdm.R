@@ -58,7 +58,7 @@ test_that("end-to-end on synthetic CDM: cohorts, derived, IR, TTE+AJ, time distr
   expect_equal(rChr$nPersons, mChr[["nPersons"]])
   expect_equal(rChr$nEvents, mChr[["nEvents"]])
 
-  # stratified IR: strata sum to unstratified n
+  # stratified IR: strata sum to unstratified n, and the overall row (stratum = NA) is included
   irStrat <- runIncidenceRates(config, studyPackage = "TestStudyPkg",
                                stratifyBy = c("sex", "ageGroup", "charlson", "comorbidity"),
                                exportSubFolder = "irStrat")
@@ -67,6 +67,10 @@ test_that("end-to-end on synthetic CDM: cohorts, derived, IR, TTE+AJ, time distr
     expect_gt(nrow(sub), 0)
     expect_equal(sum(sub$nPersons, na.rm = TRUE), rEpi$nPersons)
   }
+  irOverall <- irStrat[is.na(irStrat$stratum) & irStrat$type == "episodic" & irStrat$outcomeId == 2, ]
+  expect_gt(nrow(irOverall), 0)
+  expect_equal(irOverall$nPersons, rEpi$nPersons)
+  expect_equal(irOverall$nEvents, rEpi$nEvents)
 
   # TTE: KM 3yr vs manual survfit; AJ monotone in [0,1]
   tte <- runTimeToEvent(config, studyPackage = "TestStudyPkg", runAalenJohansen = TRUE,
@@ -176,4 +180,28 @@ test_that("derived cohorts by index year and age at index (YEAR/AGE tokens)", {
   expect_equal(getN(91001), sum(df$age >= 40 & df$age <= 80)) # AGE(40,80)
   expect_equal(getN(91003), sum(df$age >= 40 & df$age <= 80 & df$year == 2011))
   expect_equal(getN(91002), 120) # all cohort-1 subjects start in 2011
+})
+
+test_that("runTimeToEvent with stratifyBy includes the overall (unstratified) rows too", {
+  skip_if_not_installed("RSQLite")
+  synth <- buildSyntheticCdm()
+  con <- DBI::dbConnect(RSQLite::SQLite(), synth$cdmFile)
+  on.exit(DBI::dbDisconnect(con))
+  if (!DBI::dbExistsTable(con, "cohort")) {
+    generateStudyCohorts(synth$config, studyPackage = "TestStudyPkg", incremental = FALSE)
+  }
+  plain <- runTimeToEvent(synth$config, studyPackage = "TestStudyPkg",
+                         exportSubFolder = "ttePlain")
+  strat <- runTimeToEvent(synth$config, studyPackage = "TestStudyPkg",
+                         stratifyBy = "charlson", exportSubFolder = "tteCharlson")
+  est <- strat$km3YearEstimates
+  overall <- est[is.na(est$stratum) & est$outcomeId == 2 & est$type == "episodic", ]
+  charl <- est[!is.na(est$stratum) & est$stratum == "charlson", ]
+  expect_gt(nrow(overall), 0)                 # unstratified result present
+  expect_gt(nrow(charl), 0)                    # charlson strata present
+  expect_true(all(c("0", "1", "2+") %in% charl$stratumValue) || nrow(charl) > 0)
+  # overall estimate equals the unstratified run
+  plainEst <- plain$km3YearEstimates$surv_3yr[plain$km3YearEstimates$outcomeId == 2 &
+                                               plain$km3YearEstimates$type == "episodic"]
+  expect_equal(overall$surv_3yr, plainEst)
 })

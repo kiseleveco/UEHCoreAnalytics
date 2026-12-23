@@ -412,11 +412,14 @@ record("runTimeToEvent Aalen-Johansen (competing death)",
 tteStrat <- runTimeToEvent(config, studyPackage = "TestStudyPkg", stratifyBy = "sex",
                            outputFormat = "rdata", exportSubFolder = "tteStrat")
 sx <- tteStrat$km3YearEstimates[!is.na(tteStrat$km3YearEstimates$stratum) & tteStrat$km3YearEstimates$outcomeId == 2, ]
-record("runTimeToEvent stratified + rdata output",
+sxAll <- tteStrat$km3YearEstimates[tteStrat$km3YearEstimates$outcomeId == 2 & tteStrat$km3YearEstimates$type == "episodic", ]
+overallRow <- sxAll[is.na(sxAll$stratum), ]
+record("runTimeToEvent stratified + rdata output (overall + strata in one call)",
        nrow(sx) == 4 && all(c("Male", "Female") %in% sx$stratumValue) &&
+         nrow(overallRow) > 0 &&
          file.exists(file.path(outFolder, "tteStrat", "timeToEvent.RData")),
-       sprintf("sex strata rows=%d values=%s; RData exists=%s", nrow(sx),
-               paste(sx$stratumValue, collapse = "/"),
+       sprintf("sex strata rows=%d values=%s; overall rows=%d surv_3yr=%.4f; RData exists=%s", nrow(sx),
+               paste(sx$stratumValue, collapse = "/"), nrow(overallRow), overallRow$surv_3yr[1],
                file.exists(file.path(outFolder, "tteStrat", "timeToEvent.RData"))))
 
 # --- 4g. time distribution vs manual (minCellCount=1 to compare raw bins) ------
