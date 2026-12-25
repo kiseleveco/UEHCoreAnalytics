@@ -404,6 +404,27 @@ compileDerivedCohortSpec <- function(spec,
   do.call(rbind, rows)
 }
 
+# Dialect-specific date helpers for createDerivedCohorts. Pure (unit-testable).
+# ageYears uses year_of_birth (YEAR(index) - year_of_birth), robust to CDMs with
+# NULL person.birth_datetime; identical to DATEDIFF(year, birth, index).
+.dateHelpers <- function(dbms) {
+  if (identical(dbms, "sqlite")) {
+    list(
+      dateAddDay = function(n, x) sprintf("(%s + %s)", x, format(as.numeric(n) * 86400, scientific = FALSE, trim = TRUE)),
+      dateYear   = function(x) sprintf("CAST(strftime('%%Y', %s, 'unixepoch') AS INTEGER)", x),
+      ageYears   = function(birthYear, x) paste0(
+        "CAST(strftime('%Y', ", x, ", 'unixepoch') AS INTEGER) - ", birthYear
+      )
+    )
+  } else {
+    list(
+      dateAddDay = function(n, x) sprintf("DATEADD(day, %d, %s)", as.integer(n), x),
+      dateYear   = function(x) sprintf("YEAR(%s)", x),
+      ageYears   = function(birthYear, x) sprintf("(YEAR(%s) - %s)", x, birthYear)
+    )
+  }
+}
+
 # ------------------------------------------------------------------------------
 # Main function
 # ------------------------------------------------------------------------------
@@ -493,17 +514,10 @@ createDerivedCohorts <- function(config,
   # dialect-specific date helpers (baked into compiled expressions; sqlite dates
   # are epoch seconds in the test CDM, so plain arithmetic/strftime avoids any
   # function name being rewritten by SqlRender translation)
-  if (identical(dbms, "sqlite")) {
-    dateAddDay <- function(n, x) sprintf("(%s + %s)", x, format(as.numeric(n) * 86400, scientific = FALSE, trim = TRUE))
-    dateYear   <- function(x) sprintf("CAST(strftime('%%Y', %s, 'unixepoch') AS INTEGER)", x)
-    ageYears   <- function(birthYear, x) paste0(
-      "CAST(strftime('%Y', ", x, ", 'unixepoch') AS INTEGER) - ", birthYear
-    )
-  } else {
-    dateAddDay <- function(n, x) sprintf("DATEADD(day, %d, %s)", as.integer(n), x)
-    dateYear   <- function(x) sprintf("YEAR(%s)", x)
-    ageYears   <- function(birth, x) sprintf("DATEDIFF(year, %s, %s)", birth, x)
-  }
+  helpers <- .dateHelpers(dbms)
+  dateAddDay <- helpers$dateAddDay
+  dateYear   <- helpers$dateYear
+  ageYears   <- helpers$ageYears
 
   compiled <- compileDerivedCohortSpec(
     spec                 = spec,

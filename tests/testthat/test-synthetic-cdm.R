@@ -182,6 +182,32 @@ test_that("derived cohorts by index year and age at index (YEAR/AGE tokens)", {
   expect_equal(getN(91002), 120) # all cohort-1 subjects start in 2011
 })
 
+test_that("AGE token works when person.birth_datetime is NULL (uses year_of_birth)", {
+  skip_if_not_installed("RSQLite")
+  synth <- buildSyntheticCdm()
+  con <- DBI::dbConnect(RSQLite::SQLite(), synth$cdmFile)
+  on.exit(DBI::dbDisconnect(con))
+  if (!DBI::dbExistsTable(con, "cohort")) {
+    generateStudyCohorts(synth$config, studyPackage = "TestStudyPkg", incremental = FALSE)
+  }
+  # simulate CDMs with NULL birth_datetime (e.g. MarketScan)
+  DBI::dbExecute(con, "UPDATE person SET birth_datetime = NULL")
+  createDerivedCohorts(synth$config, studyPackage = "TestStudyPkg",
+                       derivedCohortTable = "cohort_derived_age_null",
+                       derivedCohortsFile = "DerivedCohortsAge.csv",
+                       appendToBase = FALSE)
+  df <- DBI::dbGetQuery(con, paste(
+    "SELECT c.subject_id, c.cohort_start_date AS start, p.year_of_birth AS yob",
+    "FROM cohort c JOIN person p ON p.person_id = c.subject_id",
+    "WHERE c.cohort_definition_id = 1"))
+  df$year <- as.integer(format(as.Date(df$start / 86400, origin = "1970-01-01"), "%Y"))
+  df$age <- df$year - df$yob
+  getN <- function(id) DBI::dbGetQuery(con, sprintf(
+    "SELECT COUNT(DISTINCT subject_id) AS n FROM cohort_derived_age_null WHERE cohort_definition_id = %d", id))$n
+  expect_equal(getN(91001), sum(df$age >= 40 & df$age <= 80)) # AGE(40,80) still correct
+  expect_equal(getN(91002), 120)
+})
+
 test_that("runTimeToEvent with stratifyBy includes the overall (unstratified) rows too", {
   skip_if_not_installed("RSQLite")
   synth <- buildSyntheticCdm()

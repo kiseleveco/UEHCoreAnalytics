@@ -120,6 +120,18 @@ test_that("YEAR and AGE where tokens compile to scalar staging expressions", {
   expect_error(compileDerivedCohortSpec(sp, .baseIds), "two integer bounds")
 })
 
+test_that("non-sqlite date helpers use YEAR(index) - year_of_birth (birthYear formal)", {
+  h <- UEHCoreAnalytics:::.dateHelpers("redshift")
+  expect_equal(names(formals(h$ageYears)), c("birthYear", "x"))
+  expect_equal(h$ageYears("s.birth_year", "s.c1_start"), "(YEAR(s.c1_start) - s.birth_year)")
+  expect_equal(h$dateYear("s.c1_start"), "YEAR(s.c1_start)")
+  expect_equal(h$dateAddDay(-90, "s.c1_start"), "DATEADD(day, -90, s.c1_start)")
+  # and the helper output passes the compiler's assertion on any dialect
+  c <- compileDerivedCohortSpec(transform(.bpaSpec()[1, , drop = FALSE], where = "AGE(40,80)"),
+                                .baseIds, ageYears = h$ageYears, dateYear = h$dateYear)
+  expect_match(c$whereExpr[1], "YEAR\\(s.c1768_start\\) - s.birth_year")
+})
+
 test_that("sqlite dialect dateYear/ageYears use strftime on epoch seconds", {
   sp <- .bpaSpec()[1, , drop = FALSE]
   sp$where <- "AGE(40,80)"

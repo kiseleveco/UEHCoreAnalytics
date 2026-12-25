@@ -8,6 +8,11 @@ release tags (`v0.1`, ...).
 
 ### Fixed
 
+- `createDerivedCohorts()` on non-sqlite dialects (e.g. Redshift) failed with
+  "Assertion on 'ageYears' failed: Must have formal arguments: birthYear": the
+  non-sqlite branch still passed the old `function(birth, x)` helper. Dialect
+  helpers are now centralized in `.dateHelpers(dbms)` (unit-tested), and all
+  dialects use `ageYears = (birthYear, x) -> YEAR(x) - birthYear`.
 - Age calculation now uses `person.year_of_birth` (`YEAR(index) - year_of_birth`,
   identical to `DATEDIFF(year, birth, index)`) instead of `person.birth_datetime`
   in `runIncidenceRates()`/`runTimeToEvent()` ageGroup stratification and in the
